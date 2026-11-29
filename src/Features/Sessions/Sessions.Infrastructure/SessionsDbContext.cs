@@ -13,6 +13,8 @@ public sealed class SessionsDbContext(DbContextOptions<SessionsDbContext> option
 
     public DbSet<TimedSwimResistance> TimedSwimResistances => Set<TimedSwimResistance>();
 
+    public DbSet<ParachuteSize> ParachuteSizes => Set<ParachuteSize>();
+
     public DbSet<SessionPreferences> SessionPreferences => Set<SessionPreferences>();
 
     public DbSet<UserEffortTerm> UserEffortTerms => Set<UserEffortTerm>();

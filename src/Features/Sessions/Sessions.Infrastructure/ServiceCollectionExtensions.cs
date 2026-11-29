@@ -31,6 +31,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<ISessionStatsRepository, SessionStatsRepository>();
         services.AddScoped<IMetricsRepository, MetricsRepository>();
         services.AddScoped<ITimedSwimRepository, TimedSwimRepository>();
+        services.AddScoped<IParachuteSizeRepository, ParachuteSizeRepository>();
         services.AddScoped<ISessionPreferencesRepository, SessionPreferencesRepository>();
         services.AddScoped<IUserEffortTermRepository, UserEffortTermRepository>();
         services.AddScoped<ICustomMetricRepository, CustomMetricRepository>();
@@ -47,6 +48,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<CustomMetricService>();
         services.AddScoped<TimedSwimService>();
         services.AddScoped<TimedSwimMetricsService>();
+        services.AddScoped<ParachuteSizeService>();
         services.AddScoped<SessionPreferencesService>();
         services.AddScoped<IProgressionDefaultsProvider>(sp => sp.GetRequiredService<SessionPreferencesService>());
         services.AddScoped<UserEffortTermService>();
