@@ -85,6 +85,48 @@ namespace Sessions.Infrastructure.Migrations
                     b.ToTable("custom_metrics", (string)null);
                 });
 
+            modelBuilder.Entity("Sessions.Domain.Models.ParachuteSize", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<decimal>("HeightCm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)")
+                        .HasColumnName("height_cm");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("NormalizedName")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)")
+                        .HasColumnName("normalized_name");
+
+                    b.Property<Guid>("OwnerId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("owner_id");
+
+                    b.Property<decimal>("WidthCm")
+                        .HasPrecision(8, 2)
+                        .HasColumnType("numeric(8,2)")
+                        .HasColumnName("width_cm");
+
+                    b.HasKey("Id")
+                        .HasName("pk_parachute_sizes");
+
+                    b.HasIndex("OwnerId", "NormalizedName")
+                        .IsUnique()
+                        .HasDatabaseName("ix_parachute_sizes_owner_id_normalized_name");
+
+                    b.ToTable("parachute_sizes", (string)null);
+                });
+
             modelBuilder.Entity("Sessions.Domain.Models.Session", b =>
                 {
                     b.Property<Guid>("Id")
@@ -408,28 +450,19 @@ namespace Sessions.Infrastructure.Migrations
                         .HasColumnType("character varying(16)")
                         .HasColumnName("kind");
 
-                    b.Property<decimal?>("LengthCm")
-                        .HasPrecision(8, 2)
-                        .HasColumnType("numeric(8,2)")
-                        .HasColumnName("length_cm");
-
-                    b.Property<string>("Note")
-                        .HasMaxLength(160)
-                        .HasColumnType("character varying(160)")
-                        .HasColumnName("note");
-
-                    b.Property<int?>("TensionLevel")
-                        .HasColumnType("integer")
-                        .HasColumnName("tension_level");
-
                     b.Property<Guid>("TimedSwimId")
                         .HasColumnType("uuid")
                         .HasColumnName("timed_swim_id");
 
-                    b.Property<decimal?>("WeightKg")
+                    b.Property<decimal?>("Weight")
                         .HasPrecision(8, 2)
                         .HasColumnType("numeric(8,2)")
-                        .HasColumnName("weight_kg");
+                        .HasColumnName("weight");
+
+                    b.Property<string>("WeightUnit")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)")
+                        .HasColumnName("weight_unit");
 
                     b.Property<decimal?>("WidthCm")
                         .HasPrecision(8, 2)
