@@ -357,10 +357,6 @@ namespace Sessions.Infrastructure.Migrations
                         .HasColumnType("numeric(10,2)")
                         .HasColumnName("dist");
 
-                    b.Property<string>("Effort")
-                        .HasColumnType("text")
-                        .HasColumnName("effort");
-
                     b.Property<string>("Finish")
                         .IsRequired()
                         .HasMaxLength(8)

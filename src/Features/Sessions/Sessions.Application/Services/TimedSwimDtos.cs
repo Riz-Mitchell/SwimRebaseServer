@@ -21,7 +21,7 @@ public sealed record LogTimedSwimRequest(
     Stroke Stroke,
     SwimMode Mode,
     double Seconds,
-    string? Effort,
+    int? Intensity,
     StartType? StartType,
     FinishReference? Finish,
     List<ResistanceItem>? Resistances,

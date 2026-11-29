@@ -8,10 +8,10 @@ namespace Sessions.Infrastructure;
 
 /// <summary>
 /// Brings data saved before intensity became a percent up to date by re-mapping every effort text with the current vocabulary. Safe to run
-/// on every start: a session is only touched until it is written at <see cref="SwimSession.CurrentSchemaVersion"/>, and a timed swim only
-/// when its mapped value changes.
+/// on every start: a session is only touched until it is written at <see cref="SwimSession.CurrentSchemaVersion"/>. Timed swims are not
+/// touched: their intensity is sent by the client and has no effort text to map.
 /// </summary>
-public sealed class IntensityBackfill(SessionsDbContext db, IntensityResolver resolver, IPersonalIntensityProvider personal, ILogger<IntensityBackfill> logger)
+public sealed class IntensityBackfill(SessionsDbContext db, IntensityResolver resolver, ILogger<IntensityBackfill> logger)
 {
     private const int BatchSize = 100;
 
@@ -33,10 +33,9 @@ public sealed class IntensityBackfill(SessionsDbContext db, IntensityResolver re
             try
             {
                 var sessions = await BackfillSessionsAsync(cancellationToken);
-                var timedSwims = await BackfillTimedSwimsAsync(cancellationToken);
-                if (sessions + timedSwims > 0)
+                if (sessions > 0)
                 {
-                    logger.LogInformation("[{ClassName}] Intensity backfill updated {Sessions} sessions and {TimedSwims} timed swims.", nameof(IntensityBackfill), sessions, timedSwims);
+                    logger.LogInformation("[{ClassName}] Intensity backfill updated {Sessions} sessions.", nameof(IntensityBackfill), sessions);
                 }
             }
             finally
@@ -77,29 +76,5 @@ public sealed class IntensityBackfill(SessionsDbContext db, IntensityResolver re
             db.ChangeTracker.Clear();
             updated += batch.Count;
         }
-    }
-
-    private async Task<int> BackfillTimedSwimsAsync(CancellationToken cancellationToken)
-    {
-        var updated = 0;
-
-        // Per swimmer, with their own effort terms first: that is how a swim's intensity is resolved when it is saved, so
-        // re-mapping with the built-in vocabulary alone would undo it on every start.
-        foreach (var owner in (await db.TimedSwims.Where(t => t.Effort != null).ToListAsync(cancellationToken)).GroupBy(t => t.OwnerId))
-        {
-            var mapper = await personal.MapperAsync(owner.Key, cancellationToken);
-            foreach (var swim in owner)
-            {
-                var percent = resolver.Resolve(swim.Effort, mapper)?.Percent;
-                if (swim.Intensity != percent)
-                {
-                    swim.Intensity = percent;
-                    updated++;
-                }
-            }
-        }
-
-        await db.SaveChangesAsync(cancellationToken);
-        return updated;
     }
 }
