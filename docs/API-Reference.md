@@ -421,7 +421,7 @@ The scale metrics use when a request names none, already resolved, plus the defa
 
 ## Timed swims — `/api/timed-swims`
 
-How a swim went, as opposed to how much was swum: a time for a distance and stroke (the "event" is just `dist` + `stroke`, e.g. 25 free), logged like a set in a gym app with its start, finish, effort and resistance gear. Usually logged during a practice (`sessionId` set, as a plain reference) and sometimes standalone, such as a race result. **Timed swims never count toward `/api/sessions/metrics`**; they have their own metrics (below).
+How a swim went, as opposed to how much was swum: a time for a distance and stroke (the "event" is just `dist` + `stroke`, e.g. 25 free), logged like a set in a gym app with its start, finish, intensity and resistance gear. Usually logged during a practice (`sessionId` set, as a plain reference) and sometimes standalone, such as a race result. **Timed swims never count toward `/api/sessions/metrics`**; they have their own metrics (below).
 
 Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, `Push`).
 
@@ -436,7 +436,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   "stroke": "free | back | breast | fly | im | choice",
   "mode": "swim | kick | pull | drill | scull",
   "seconds": 11.84,
-  "effort": "string|null",
+  "intensity": 85,
   "startType": "Push | Dive",
   "finish": "Hand | Head | Feet",
   "resistances": [
@@ -450,13 +450,13 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   ]
 }
 ```
-`sessionId`, `effort`, `startType`, `finish`, `resistances` and `splits` are optional.
+`sessionId`, `intensity`, `startType`, `finish`, `resistances` and `splits` are optional.
 
 - `startType` defaults to `Dive` and `finish` to `Hand` when left out or sent as `null`. The two default independently, and every swim has both.
 
 - `sessionId`, when sent, must be one of the caller's own sessions; otherwise the request is a `400` with `{ error, problems }` and nothing is saved. If that session is later deleted the swim is kept and its `sessionId` becomes `null`.
 - `seconds` is the whole swim's time and is always required; splits are extra detail on top of it.
-- `effort` is free text ("easy", "80%", "race pace") and is mapped to the same percent `intensity` as a session part, using the swimmer's own effort terms first. It is `null` when the text can't be mapped. A swim's identity is the combination of stroke, distance, effort, start, finish and resistance; there is no separate label.
+- `intensity` is the effort as a percent of maximum: a whole number from 1 to 100, or `null` when left out. The server saves it exactly as sent, with no default and no mapping, so the client turns its own effort terms into the percent. A swim's identity is the combination of stroke, distance, intensity, start, finish and resistance; there is no separate label.
 - A split is a checkpoint before the finish, so `distanceFromStart` must be below `dist`. The finish time is `seconds`, not a split.
 - `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes.
 - `resistances` lists the gear used. A swim can carry several kinds at once, but **each kind only once**.
@@ -470,12 +470,12 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 
 Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decimal places and at most 999999.99. A field a kind does not use (a `count` on `DragSuit`) is rejected. A parachute is sent as its dimensions, not as a saved size's id (see Saved parachute sizes below).
 
-**Validation (400):** `dist >= 1` with at most 2 decimal places, `seconds > 0`, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
+**Validation (400):** `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
 
 **Response:** `TimedSwimResponse`. `400` with `{ error, problems }` listing everything to fix; nothing is saved.
 
 ### `PUT /api/timed-swims/{id}`
-Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
+Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. An `intensity` left out or sent as `null` clears the stored one. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
 
 ### `DELETE /api/timed-swims/{id}`
 `204`, or `404` if it is not the caller's.
@@ -541,7 +541,6 @@ Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 
   "stroke": "Free",
   "mode": "Swim",
   "seconds": 11.84,
-  "effort": "max",
   "intensity": 100,
   "startType": "Push | Dive",
   "finish": "Hand | Head | Feet",
@@ -556,7 +555,7 @@ Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 
   "createdAt": "ISO-8601 timestamp"
 }
 ```
-`unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
+`startType` and `finish` are never `null`. `unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
 
 ### Saved parachute sizes — `/api/timed-swims/parachute-sizes`
 The caller's own named parachute sizes, to pick from when logging. A swim does **not** reference a size: send the chosen size's `widthCm` and `heightCm` in the swim's `Parachute` resistance. Editing or deleting a size therefore never changes a logged swim.
@@ -578,6 +577,15 @@ A size is `{ "id": "guid", "name": "Small", "widthCm": 30, "heightCm": 20, "area
 - `weightKg` is now response-only; send `weight` and `weightUnit`.
 - A kind can be listed only once per swim. A swim logged earlier with a repeat still reads, but an edit must remove it.
 - Stored gear of a removed kind was **permanently deleted**, along with every note. The swims were kept, so one with no other gear now counts as unresisted.
+
+### Start and finish defaults
+`startType` and `finish` used to be nullable. They now default to `Dive` and `Hand`, and swims logged earlier without them were updated to those values. They can no longer be told apart from swims logged as `Dive` or `Hand`.
+
+### Breaking change: effort text removed
+- `effort` is gone from the request and response. Send `intensity` instead.
+- `effort` is ignored if sent, like any unknown field. A client that still sends only `effort` saves a swim with no intensity, and its `PUT` clears the stored one.
+- Intensity values already stored were kept. The old effort text was **permanently deleted**.
+- Your saved effort terms and `defaultEffort` do not apply to timed swims. Sessions still map effort text as before.
 
 ### Breaking changes from the first version
 `includeInMetrics` is gone from the request and response, and so is its effect on `/api/sessions/metrics`. The free-text `resistance: { type, load }` is replaced by `resistances`; the old wording of swims logged earlier was later deleted with `Other` (see above). The `resistanceTypes` list filter is now `resistanceKinds`.

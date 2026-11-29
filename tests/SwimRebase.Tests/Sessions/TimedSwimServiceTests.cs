@@ -7,20 +7,19 @@ public class TimedSwimServiceTests
 {
     private static readonly Guid User = Guid.NewGuid();
 
-    private static (TimedSwimService Service, InMemoryTimedSwimRepository Repo, InMemoryUserEffortTermRepository Terms) Build(InMemorySessionRepository? sessions = null)
+    private static (TimedSwimService Service, InMemoryTimedSwimRepository Repo) Build(InMemorySessionRepository? sessions = null)
     {
         var repo = new InMemoryTimedSwimRepository();
-        var terms = new InMemoryUserEffortTermRepository();
-        return (new TimedSwimService(repo, sessions ?? new InMemorySessionRepository(), TestSessions.Resolver(), TestSessions.Terms(terms), new NoOpUnitOfWork()), repo, terms);
+        return (new TimedSwimService(repo, sessions ?? new InMemorySessionRepository(), new NoOpUnitOfWork()), repo);
     }
 
-    private static LogTimedSwimRequest Request(decimal dist = 25, double seconds = 12.4, string? effort = "max", List<ResistanceItem>? gear = null, Guid? sessionId = null) =>
-        new(sessionId, new DateOnly(2026, 11, 23), PoolCourse.Scm, dist, Stroke.Free, SwimMode.Swim, seconds, effort, StartType.Dive, FinishReference.Head, gear, null);
+    private static LogTimedSwimRequest Request(decimal dist = 25, double seconds = 12.4, int? intensity = 100, List<ResistanceItem>? gear = null, Guid? sessionId = null) =>
+        new(sessionId, new DateOnly(2026, 11, 23), PoolCourse.Scm, dist, Stroke.Free, SwimMode.Swim, seconds, intensity, StartType.Dive, FinishReference.Head, gear, null);
 
     [Fact]
-    public async Task Logging_resolves_intensity_and_keeps_the_gear()
+    public async Task Logging_keeps_the_intensity_and_gear_sent()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
 
         var view = await service.LogAsync(User, Request(gear: [new() { Kind = ResistanceKind.Sponges, Count = 2 }, new() { Kind = ResistanceKind.Parachute, WidthCm = 30, HeightCm = 20 }]), default);
 
@@ -33,7 +32,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task An_invalid_swim_is_rejected_and_not_saved()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
 
         var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request(gear: [new() { Kind = ResistanceKind.Sponges }]), default));
 
@@ -41,23 +40,51 @@ public class TimedSwimServiceTests
         Assert.Empty(repo.Swims);
     }
 
-    [Fact]
-    public async Task The_swimmers_own_effort_terms_resolve_intensity()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(85)]
+    [InlineData(100)]
+    [InlineData(null)]
+    public async Task Intensity_is_saved_exactly_as_sent_and_may_be_left_out(int? intensity)
     {
-        var (service, _, terms) = Build();
-        terms.Terms.Add(new UserEffortTerm { Id = Guid.NewGuid(), OwnerId = User, Phrase = "dive hat", Percent = 97 });
+        var (service, repo) = Build();
 
-        Assert.Equal(97, (await service.LogAsync(User, Request(effort: "dive hat"), default)).Intensity);
-        Assert.Null((await service.LogAsync(Guid.NewGuid(), Request(effort: "dive hat"), default)).Intensity);
+        var view = await service.LogAsync(User, Request(intensity: intensity), default);
+
+        Assert.Equal(intensity, view.Intensity);
+        Assert.Equal(intensity, repo.Swims.Single().Intensity);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    [InlineData(101)]
+    public async Task Intensity_outside_1_to_100_is_rejected_and_not_saved(int intensity)
+    {
+        var (service, repo) = Build();
+
+        var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request(intensity: intensity), default));
+
+        Assert.Contains("intensity must be between 1 and 100", ex.Problems);
+        Assert.Empty(repo.Swims);
+    }
+
+    [Fact]
+    public async Task Updating_without_an_intensity_clears_it()
+    {
+        var (service, _) = Build();
+        var logged = await service.LogAsync(User, Request(intensity: 90), default);
+
+        Assert.Null((await service.UpdateAsync(User, logged.Id, Request(intensity: null), default)).Intensity);
     }
 
     [Fact]
     public async Task Updating_replaces_the_swim_and_its_gear_but_keeps_identity()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
         var logged = await service.LogAsync(User, Request(gear: [new() { Kind = ResistanceKind.Sponges, Count = 2 }]), default);
 
-        var updated = await service.UpdateAsync(User, logged.Id, Request(seconds: 11.8, effort: "easy", gear: [new() { Kind = ResistanceKind.PowerTower, Weight = 25, WeightUnit = WeightUnit.Lbs }]), default);
+        var updated = await service.UpdateAsync(User, logged.Id, Request(seconds: 11.8, intensity: 20, gear: [new() { Kind = ResistanceKind.PowerTower, Weight = 25, WeightUnit = WeightUnit.Lbs }]), default);
 
         Assert.Equal(logged.Id, updated.Id);
         Assert.Equal(logged.CreatedAt, updated.CreatedAt);
@@ -71,7 +98,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task An_invalid_update_changes_nothing()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
         var logged = await service.LogAsync(User, Request(), default);
 
         await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.UpdateAsync(User, logged.Id, Request(seconds: 0), default));
@@ -82,7 +109,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task Another_swimmers_swim_cannot_be_read_updated_or_deleted()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
         var logged = await service.LogAsync(User, Request(), default);
         var stranger = Guid.NewGuid();
 
@@ -95,7 +122,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task A_swim_logged_without_a_start_or_finish_is_a_dive_with_a_hand_finish()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
 
         var view = await service.LogAsync(User, Request() with { StartType = null, Finish = null }, default);
 
@@ -108,7 +135,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task A_stated_start_and_finish_are_kept_and_each_defaults_on_its_own()
     {
-        var (service, _, _) = Build();
+        var (service, _) = Build();
 
         var pushed = await service.LogAsync(User, Request() with { StartType = StartType.Push, Finish = null }, default);
         var feet = await service.LogAsync(User, Request() with { StartType = null, Finish = FinishReference.Feet }, default);
@@ -120,7 +147,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task An_update_without_a_start_or_finish_goes_back_to_the_defaults()
     {
-        var (service, _, _) = Build();
+        var (service, _) = Build();
         var logged = await service.LogAsync(User, Request() with { StartType = StartType.Push, Finish = FinishReference.Feet }, default);
 
         var updated = await service.UpdateAsync(User, logged.Id, Request() with { StartType = null, Finish = null }, default);
@@ -131,7 +158,7 @@ public class TimedSwimServiceTests
     [Fact]
     public async Task Deleting_removes_the_swim()
     {
-        var (service, repo, _) = Build();
+        var (service, repo) = Build();
         var logged = await service.LogAsync(User, Request(), default);
 
         await service.DeleteAsync(User, logged.Id, default);
@@ -146,7 +173,7 @@ public class TimedSwimServiceTests
         var sessions = new InMemorySessionRepository();
         var own = new Session { Id = Guid.NewGuid(), OwnerId = User };
         sessions.Sessions.Add(own);
-        var (service, _, _) = Build(sessions);
+        var (service, _) = Build(sessions);
 
         var logged = await service.LogAsync(User, Request(sessionId: own.Id), default);
         var updated = await service.UpdateAsync(User, logged.Id, Request(seconds: 12.0, sessionId: own.Id), default);
@@ -161,7 +188,7 @@ public class TimedSwimServiceTests
         var sessions = new InMemorySessionRepository();
         var theirs = new Session { Id = Guid.NewGuid(), OwnerId = Guid.NewGuid() };
         sessions.Sessions.Add(theirs);
-        var (service, repo, _) = Build(sessions);
+        var (service, repo) = Build(sessions);
 
         var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request(sessionId: theirs.Id), default));
         await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request(sessionId: Guid.NewGuid()), default));
@@ -176,7 +203,7 @@ public class TimedSwimServiceTests
         var sessions = new InMemorySessionRepository();
         var theirs = new Session { Id = Guid.NewGuid(), OwnerId = Guid.NewGuid() };
         sessions.Sessions.Add(theirs);
-        var (service, repo, _) = Build(sessions);
+        var (service, repo) = Build(sessions);
         var logged = await service.LogAsync(User, Request(), default);
 
         await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.UpdateAsync(User, logged.Id, Request(seconds: 11.0, sessionId: theirs.Id), default));

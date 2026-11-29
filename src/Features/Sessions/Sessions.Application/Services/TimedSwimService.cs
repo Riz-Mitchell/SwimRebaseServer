@@ -19,7 +19,6 @@ public sealed record TimedSwimView(
     Stroke Stroke,
     SwimMode Mode,
     double Seconds,
-    string? Effort,
     int? Intensity,
     StartType StartType,
     FinishReference Finish,
@@ -29,7 +28,7 @@ public sealed record TimedSwimView(
     DateTimeOffset CreatedAt)
 {
     public static TimedSwimView Of(TimedSwim t) => new(
-        t.Id, t.SessionId, t.PerformedOn, t.Course, t.Unit, t.Dist, t.Stroke, t.Mode, t.Seconds, t.Effort, t.Intensity,
+        t.Id, t.SessionId, t.PerformedOn, t.Course, t.Unit, t.Dist, t.Stroke, t.Mode, t.Seconds, t.Intensity,
         t.StartType, t.Finish,
         t.Resistances.Select(ResistanceItem.Of).ToList(),
         SessionJson.Deserialize<List<Split>>(t.SplitsJson), t.StrokeRateCyclesPerMinute, t.CreatedAt);
@@ -51,8 +50,6 @@ public sealed class TimedSwimNotFoundException(Guid id) : Exception($"No timed s
 public sealed class TimedSwimService(
     ITimedSwimRepository timedSwims,
     ISessionRepository sessions,
-    IntensityResolver intensity,
-    IPersonalIntensityProvider personal,
     [FromKeyedServices(SessionsKeys.UnitOfWork)] IUnitOfWork unitOfWork,
     ILogger<TimedSwimService>? logger = null)
 {
@@ -64,7 +61,7 @@ public sealed class TimedSwimService(
         var (splits, resistances) = Check(userId, request);
         await CheckSessionAsync(userId, request.SessionId, cancellationToken);
         var timedSwim = new TimedSwim { Id = Guid.NewGuid(), OwnerId = userId, CreatedAt = DateTimeOffset.UtcNow };
-        await ApplyAsync(timedSwim, request, splits, cancellationToken);
+        Apply(timedSwim, request, splits);
         timedSwim.Resistances = [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))];
 
         timedSwims.Add(timedSwim);
@@ -83,7 +80,7 @@ public sealed class TimedSwimService(
         var timedSwim = await timedSwims.FindForUpdateAsync(userId, id, cancellationToken) ?? throw NotFound(userId, id);
         await CheckSessionAsync(userId, request.SessionId, cancellationToken);
 
-        await ApplyAsync(timedSwim, request, splits, cancellationToken);
+        Apply(timedSwim, request, splits);
         timedSwims.ReplaceResistances(timedSwim, [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))]);
 
         await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -119,7 +116,7 @@ public sealed class TimedSwimService(
     {
         var splits = (request.Splits ?? []).Select(s => s.ToSplit()).ToList();
         var resistances = request.Resistances ?? [];
-        var problems = TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits);
+        var problems = TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity);
         if (problems.Count > 0)
         {
             _logger.LogWarning("[{ClassName}] Rejected timed swim from user {UserId}: {Problems}", nameof(TimedSwimService), userId, string.Join("; ", problems));
@@ -129,8 +126,8 @@ public sealed class TimedSwimService(
         return (splits, resistances);
     }
 
-    /// <summary>Sets every request-driven field. Intensity resolves with the swimmer's own effort terms first, as for sessions.</summary>
-    private async Task ApplyAsync(TimedSwim timedSwim, LogTimedSwimRequest request, List<Split> splits, CancellationToken cancellationToken)
+    /// <summary>Sets every request-driven field.</summary>
+    private static void Apply(TimedSwim timedSwim, LogTimedSwimRequest request, List<Split> splits)
     {
         timedSwim.SessionId = request.SessionId;
         timedSwim.PerformedOn = request.PerformedOn;
@@ -139,8 +136,7 @@ public sealed class TimedSwimService(
         timedSwim.Stroke = request.Stroke;
         timedSwim.Mode = request.Mode;
         timedSwim.Seconds = request.Seconds;
-        timedSwim.Effort = request.Effort;
-        timedSwim.Intensity = intensity.Resolve(request.Effort, await personal.MapperAsync(timedSwim.OwnerId, cancellationToken))?.Percent;
+        timedSwim.Intensity = request.Intensity;
         timedSwim.StartType = request.StartType ?? TimedSwim.DefaultStartType;
         timedSwim.Finish = request.Finish ?? TimedSwim.DefaultFinish;
         timedSwim.SplitsJson = SessionJson.Serialize(splits);

@@ -157,7 +157,6 @@ public sealed record TimedSwimResponse(
     Stroke Stroke,
     SwimMode Mode,
     double Seconds,
-    string? Effort,
     int? Intensity,
     StartType StartType,
     FinishReference Finish,
@@ -167,6 +166,6 @@ public sealed record TimedSwimResponse(
     DateTimeOffset CreatedAt)
 {
     public static TimedSwimResponse FromView(TimedSwimView v) => new(
-        v.Id, v.SessionId, v.PerformedOn, v.Course, v.Unit, v.Dist, v.Stroke, v.Mode, v.Seconds, v.Effort, v.Intensity,
+        v.Id, v.SessionId, v.PerformedOn, v.Course, v.Unit, v.Dist, v.Stroke, v.Mode, v.Seconds, v.Intensity,
         v.StartType, v.Finish, v.Resistances, v.Splits, v.StrokeRateCyclesPerMinute, v.CreatedAt);
 }
