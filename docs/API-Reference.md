@@ -441,7 +441,9 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   "finish": "Hand | Head | Feet",
   "resistances": [
     { "kind": "Sponges", "count": 2 },
-    { "kind": "Parachute", "widthCm": 30, "heightCm": 20 }
+    { "kind": "Parachute", "widthCm": 30, "heightCm": 20 },
+    { "kind": "DragSuit" },
+    { "kind": "PowerTower", "weight": 25, "weightUnit": "Lbs" }
   ],
   "splits": [
     { "distanceFromStart": 12.5, "seconds": 5.6, "strokeRateCyclesPerMinute": 58 }
@@ -457,19 +459,16 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 - `effort` is free text ("easy", "80%", "race pace") and is mapped to the same percent `intensity` as a session part, using the swimmer's own effort terms first. It is `null` when the text can't be mapped. A swim's identity is the combination of stroke, distance, effort, start, finish and resistance; there is no separate label.
 - A split is a checkpoint before the finish, so `distanceFromStart` must be below `dist`. The finish time is `seconds`, not a split.
 - `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes.
-- `resistances` lists the gear used, up to 10 items. Measures are metric. A swim can carry several kinds at once.
+- `resistances` lists the gear used. A swim can carry several kinds at once, but **each kind only once**.
 
-| `kind` | Requires | May also have |
-|---|---|---|
-| `Sponges` | `count` | `note` |
-| `Parachute` | `widthCm`, `heightCm` | `note` |
-| `StretchCord` | `lengthCm` | `tensionLevel` (1-10), `note` |
-| `WeightedBelt` | `weightKg` | `note` |
-| `DragSuit` | nothing | `note` |
-| `DragBucket` | nothing | `note` |
-| `Other` | `note` | |
+| `kind` | Fields (all required) |
+|---|---|
+| `Sponges` | `count`, a whole number |
+| `Parachute` | `widthCm`, `heightCm` |
+| `DragSuit` | none |
+| `PowerTower` | `weight`, and `weightUnit` (`Kg | Lbs`) |
 
-Numbers must be above 0 and `note` is at most 160 characters. A measure a kind does not use (a `weightKg` on `Sponges`) is rejected.
+Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decimal places and at most 999999.99. A field a kind does not use (a `count` on `DragSuit`) is rejected. A parachute is sent as its dimensions, not as a saved size's id (see Saved parachute sizes below).
 
 **Validation (400):** `dist >= 1` with at most 2 decimal places, `seconds > 0`, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
 
@@ -493,7 +492,7 @@ Fastest first. All parameters optional; repeat a parameter for several values (`
 | `minPercent`, `maxPercent` | Bounds on intensity, 1-100. Swims with no intensity are left out when either is set |
 | `minIntensity`, `maxIntensity` | The earlier 1-10 bounds (a level covers the percents of its tens band); `minPercent`/`maxPercent` win when both are sent |
 | `startTypes` | `Push | Dive` |
-| `resistanceKinds` | Swims with any of these kinds of gear: `Sponges | Parachute | StretchCord | DragSuit | WeightedBelt | DragBucket | Other` |
+| `resistanceKinds` | Swims with any of these kinds of gear: `Sponges | Parachute | DragSuit | PowerTower` |
 | `hasResistance` | `true` for swims with gear, `false` for without |
 
 Examples: `?strokes=free&distances=25` (25 free times, best first), `?hasResistance=false&startTypes=Dive` (unresisted dive starts).
@@ -547,21 +546,41 @@ Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 
   "startType": "Push | Dive",
   "finish": "Hand | Head | Feet",
   "resistances": [
-    { "kind": "Sponges", "count": 2, "widthCm": null, "heightCm": null, "lengthCm": null, "weightKg": null, "tensionLevel": null, "note": null, "areaCm2": null },
-    { "kind": "Parachute", "count": null, "widthCm": 30, "heightCm": 20, "lengthCm": null, "weightKg": null, "tensionLevel": null, "note": null, "areaCm2": 600 }
+    { "kind": "Sponges", "count": 2, "widthCm": null, "heightCm": null, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": null },
+    { "kind": "Parachute", "count": null, "widthCm": 30, "heightCm": 20, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": 600 },
+    { "kind": "DragSuit", "count": null, "widthCm": null, "heightCm": null, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": null },
+    { "kind": "PowerTower", "count": null, "widthCm": null, "heightCm": null, "weight": 25, "weightUnit": "Lbs", "weightKg": 11.34, "areaCm2": null }
   ],
   "splits": [{ "distanceFromStart": 12.5, "seconds": 5.6, "strokeRateCyclesPerMinute": 58 }],
   "strokeRateCyclesPerMinute": 58.0,
   "createdAt": "ISO-8601 timestamp"
 }
 ```
-`startType` and `finish` are never `null`. `unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, and `areaCm2` is derived for a parachute. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
+`unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
 
-### Start and finish defaults
-`startType` and `finish` used to be nullable. They now default to `Dive` and `Hand`, and swims logged earlier without them were updated to those values. They can no longer be told apart from swims logged as `Dive` or `Hand`.
+### Saved parachute sizes — `/api/timed-swims/parachute-sizes`
+The caller's own named parachute sizes, to pick from when logging. A swim does **not** reference a size: send the chosen size's `widthCm` and `heightCm` in the swim's `Parachute` resistance. Editing or deleting a size therefore never changes a logged swim.
+
+| Call | Body | Response |
+|---|---|---|
+| `GET /api/timed-swims/parachute-sizes` | | Array of sizes, by name ignoring case |
+| `POST /api/timed-swims/parachute-sizes` | `{ "name": "Small", "widthCm": 30, "heightCm": 20 }` | The saved size |
+| `PUT /api/timed-swims/parachute-sizes/{id}` | The same shape; replaces the size | The updated size, or `404` |
+| `DELETE /api/timed-swims/parachute-sizes/{id}` | | `204`, or `404` |
+
+A size is `{ "id": "guid", "name": "Small", "widthCm": 30, "heightCm": 20, "areaCm2": 600 }`.
+
+`name` is trimmed, required, at most 40 characters and unique among the caller's sizes ignoring case. `widthCm` and `heightCm` are above 0, at most 999999.99, with at most 2 decimal places. A swimmer can save up to 20. A broken rule is a `400` with `{ error, problems }`. An id that is not the caller's is a `404`.
+
+### Breaking changes to resistances
+- The kinds are now `Sponges`, `Parachute`, `DragSuit` and `PowerTower`. `StretchCord`, `WeightedBelt`, `DragBucket` and `Other` are rejected with a `400`.
+- `note`, `lengthCm` and `tensionLevel` are gone from requests and responses. Like any unknown field, they are ignored if sent.
+- `weightKg` is now response-only; send `weight` and `weightUnit`.
+- A kind can be listed only once per swim. A swim logged earlier with a repeat still reads, but an edit must remove it.
+- Stored gear of a removed kind was **permanently deleted**, along with every note. The swims were kept, so one with no other gear now counts as unresisted.
 
 ### Breaking changes from the first version
-`includeInMetrics` is gone from the request and response, and so is its effect on `/api/sessions/metrics`. The free-text `resistance: { type, load }` is replaced by `resistances`; swims logged earlier keep their old wording as one `Other` resistance with it in `note`. The `resistanceTypes` list filter is now `resistanceKinds`.
+`includeInMetrics` is gone from the request and response, and so is its effect on `/api/sessions/metrics`. The free-text `resistance: { type, load }` is replaced by `resistances`; the old wording of swims logged earlier was later deleted with `Other` (see above). The `resistanceTypes` list filter is now `resistanceKinds`.
 
 ---
 
@@ -618,7 +637,7 @@ These return **`403 { "error": "AI consent required", "code": "ai_consent_requir
 
 ## Account — `/api/account`
 
-Deleting an account is two calls, so a stray request can never delete anything. Deletion is permanent: it removes the user's sessions, chats and uploaded images, profile, subscription record, analytics events and their sign-in. It does **not** cancel an App Store or Google Play subscription - tell the user to cancel it in their store settings.
+Deleting an account is two calls, so a stray request can never delete anything. Deletion is permanent: it removes the user's sessions, timed swims, saved parachute sizes, chats and uploaded images, profile, subscription record, analytics events and their sign-in. It does **not** cancel an App Store or Google Play subscription - tell the user to cancel it in their store settings.
 
 ### `POST /api/account/deletion`
 Starts a deletion; nothing is deleted yet. The user must have signed in (phone OTP) within the last 5 minutes.

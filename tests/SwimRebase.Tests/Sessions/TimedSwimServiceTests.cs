@@ -57,13 +57,14 @@ public class TimedSwimServiceTests
         var (service, repo, _) = Build();
         var logged = await service.LogAsync(User, Request(gear: [new() { Kind = ResistanceKind.Sponges, Count = 2 }]), default);
 
-        var updated = await service.UpdateAsync(User, logged.Id, Request(seconds: 11.8, effort: "easy", gear: [new() { Kind = ResistanceKind.WeightedBelt, WeightKg = 2 }]), default);
+        var updated = await service.UpdateAsync(User, logged.Id, Request(seconds: 11.8, effort: "easy", gear: [new() { Kind = ResistanceKind.PowerTower, Weight = 25, WeightUnit = WeightUnit.Lbs }]), default);
 
         Assert.Equal(logged.Id, updated.Id);
         Assert.Equal(logged.CreatedAt, updated.CreatedAt);
         Assert.Equal(11.8, updated.Seconds);
         Assert.Equal(20, updated.Intensity);
-        Assert.Equal(ResistanceKind.WeightedBelt, Assert.Single(updated.Resistances).Kind);
+        var tower = Assert.Single(updated.Resistances);
+        Assert.Equal((ResistanceKind.PowerTower, 25m, WeightUnit.Lbs, 11.34m), (tower.Kind, tower.Weight, tower.WeightUnit, tower.WeightKg));
         Assert.Single(repo.Swims);
     }
 
