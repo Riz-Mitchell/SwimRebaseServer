@@ -116,7 +116,11 @@ public sealed class TimedSwimService(
     {
         var splits = (request.Splits ?? []).Select(s => s.ToSplit()).ToList();
         var resistances = request.Resistances ?? [];
-        var problems = TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity);
+        List<string> problems =
+        [
+            .. TimedSwimValidator.ValidateStrokeAndMode(request.Stroke, request.Mode),
+            .. TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity),
+        ];
         if (problems.Count > 0)
         {
             _logger.LogWarning("[{ClassName}] Rejected timed swim from user {UserId}: {Problems}", nameof(TimedSwimService), userId, string.Join("; ", problems));
@@ -133,8 +137,8 @@ public sealed class TimedSwimService(
         timedSwim.PerformedOn = request.PerformedOn;
         timedSwim.Course = request.Course;
         timedSwim.Dist = request.Dist;
-        timedSwim.Stroke = request.Stroke;
-        timedSwim.Mode = request.Mode;
+        timedSwim.Stroke = request.Stroke!.Value; // Check has rejected a missing stroke or mode
+        timedSwim.Mode = request.Mode!.Value;
         timedSwim.Seconds = request.Seconds;
         timedSwim.Intensity = request.Intensity;
         timedSwim.StartType = request.StartType ?? TimedSwim.DefaultStartType;

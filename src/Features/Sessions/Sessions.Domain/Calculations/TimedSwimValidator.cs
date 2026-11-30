@@ -5,6 +5,19 @@ namespace Sessions.Domain.Calculations;
 /// <summary>Problems a re-ask can fix: impossible numbers, splits out of order, resistance gear missing or misusing its measures.</summary>
 public static class TimedSwimValidator
 {
+    /// <summary>The strokes and modes a timed swim can be logged with: fewer than a session's, which uses the same enums.</summary>
+    private static readonly Stroke[] Strokes = [Stroke.Free, Stroke.Back, Stroke.Breast, Stroke.Fly, Stroke.Im];
+    private static readonly SwimMode[] Modes = [SwimMode.Swim, SwimMode.Kick, SwimMode.Pull];
+
+    /// <summary>Both are required, so a swim is never filed under a default. The parameters are nullable to tell "left out" apart.</summary>
+    public static List<string> ValidateStrokeAndMode(Stroke? stroke, SwimMode? mode)
+    {
+        var errors = new List<string>();
+        if (stroke is not { } s || !Strokes.Contains(s)) errors.Add($"stroke is required and must be one of {string.Join(", ", Strokes)}");
+        if (mode is not { } m || !Modes.Contains(m)) errors.Add($"mode is required and must be one of {string.Join(", ", Modes)}");
+        return errors;
+    }
+
     public static List<string> Validate(decimal dist, double seconds, IReadOnlyList<ResistanceItem> resistances, IReadOnlyList<Split> splits, int? intensity = null)
     {
         var errors = new List<string>();
