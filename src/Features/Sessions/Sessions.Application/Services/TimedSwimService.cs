@@ -55,20 +55,49 @@ public sealed class TimedSwimService(
 {
     private readonly ILogger<TimedSwimService> _logger = logger ?? NullLogger<TimedSwimService>.Instance;
 
+    /// <summary>The most swims <see cref="LogManyAsync"/> saves in one go.</summary>
+    public const int MaxPerBatch = 50;
+
     /// <exception cref="InvalidTimedSwimException">The swim is not valid.</exception>
     public async Task<TimedSwimView> LogAsync(Guid userId, LogTimedSwimRequest request, CancellationToken cancellationToken)
     {
         var (splits, resistances) = Check(userId, request);
         await CheckSessionAsync(userId, request.SessionId, cancellationToken);
-        var timedSwim = new TimedSwim { Id = Guid.NewGuid(), OwnerId = userId, CreatedAt = DateTimeOffset.UtcNow };
-        Apply(timedSwim, request, splits);
-        timedSwim.Resistances = [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))];
+        var timedSwim = Create(userId, request, splits, resistances);
 
         timedSwims.Add(timedSwim);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("[{ClassName}] Logged timed swim {TimedSwimId} ({Dist} {Stroke} in {Seconds}s) for user {UserId}, session {SessionId}",
             nameof(TimedSwimService), timedSwim.Id, timedSwim.Dist, timedSwim.Stroke, timedSwim.Seconds, userId, timedSwim.SessionId);
         return TimedSwimView.Of(timedSwim);
+    }
+
+    /// <summary>Logs several swims together: all are saved, or none when any one is not valid.</summary>
+    /// <exception cref="InvalidTimedSwimException">There are no swims or too many, or one is not valid; each problem names its swim.</exception>
+    public async Task<IReadOnlyList<TimedSwimView>> LogManyAsync(Guid userId, IReadOnlyList<LogTimedSwimRequest> requests, CancellationToken cancellationToken)
+    {
+        if (requests.Count is 0 or > MaxPerBatch)
+        {
+            throw Rejected(userId, [$"send between 1 and {MaxPerBatch} swims"]);
+        }
+
+        var checkedSwims = requests.Select(request => (Request: request, Result: Inspect(request))).ToList();
+        var problems = checkedSwims.SelectMany((c, i) => c.Result.Problems.Select(p => $"swims[{i}]: {p}")).ToList();
+        if (problems.Count > 0)
+        {
+            throw Rejected(userId, problems);
+        }
+
+        foreach (var sessionId in requests.Select(r => r.SessionId).Distinct())
+        {
+            await CheckSessionAsync(userId, sessionId, cancellationToken);
+        }
+
+        var created = checkedSwims.Select(c => Create(userId, c.Request, c.Result.Splits, c.Result.Resistances)).ToList();
+        created.ForEach(timedSwims.Add);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("[{ClassName}] Logged {Count} timed swim(s) together for user {UserId}", nameof(TimedSwimService), created.Count, userId);
+        return created.Select(TimedSwimView.Of).ToList();
     }
 
     /// <summary>Replaces everything about a swim except its id, owner and creation time; the resistances are swapped as a whole.</summary>
@@ -114,6 +143,12 @@ public sealed class TimedSwimService(
 
     private (List<Split> Splits, List<ResistanceItem> Resistances) Check(Guid userId, LogTimedSwimRequest request)
     {
+        var (splits, resistances, problems) = Inspect(request);
+        return problems.Count > 0 ? throw Rejected(userId, problems) : (splits, resistances);
+    }
+
+    private static (List<Split> Splits, List<ResistanceItem> Resistances, List<string> Problems) Inspect(LogTimedSwimRequest request)
+    {
         var splits = (request.Splits ?? []).Select(s => s.ToSplit()).ToList();
         var resistances = request.Resistances ?? [];
         List<string> problems =
@@ -121,13 +156,21 @@ public sealed class TimedSwimService(
             .. TimedSwimValidator.ValidateStrokeAndMode(request.Stroke, request.Mode),
             .. TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity, request.StrokeRateCyclesPerMinute),
         ];
-        if (problems.Count > 0)
-        {
-            _logger.LogWarning("[{ClassName}] Rejected timed swim from user {UserId}: {Problems}", nameof(TimedSwimService), userId, string.Join("; ", problems));
-            throw new InvalidTimedSwimException(problems);
-        }
+        return (splits, resistances, problems);
+    }
 
-        return (splits, resistances);
+    private InvalidTimedSwimException Rejected(Guid userId, List<string> problems)
+    {
+        _logger.LogWarning("[{ClassName}] Rejected timed swim from user {UserId}: {Problems}", nameof(TimedSwimService), userId, string.Join("; ", problems));
+        return new InvalidTimedSwimException(problems);
+    }
+
+    private static TimedSwim Create(Guid userId, LogTimedSwimRequest request, List<Split> splits, List<ResistanceItem> resistances)
+    {
+        var timedSwim = new TimedSwim { Id = Guid.NewGuid(), OwnerId = userId, CreatedAt = DateTimeOffset.UtcNow };
+        Apply(timedSwim, request, splits);
+        timedSwim.Resistances = [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))];
+        return timedSwim;
     }
 
     /// <summary>Sets every request-driven field.</summary>

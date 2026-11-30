@@ -217,7 +217,7 @@ List still-open tool requests (`PendingApproval`, or `InProgress` for a running 
   { "id": "guid", "conversationId": "guid", "status": "PendingApproval|InProgress", "assistantMessageId": "guid", "toolName": "string", "inputJson": "string", "preview": "string|null", "createdAt": "datetime" }
 ]
 ```
-`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance); `null` otherwise.
+`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance; `create_timed_swims`: one line per swim); `null` otherwise.
 `toolName` is `"ask_user_question"` for a pending question (parse `question`/`options` out of `inputJson`) - resolve those via `POST /api/ai/tool-requests/{toolExecutionRequestId}/answer`. A sub-agent's question has a different `toolName` (e.g. `"ask"` for the swim-board questionnaire - parse `questions[]` out of `inputJson`; each has `id`, `q`, `kind` (`detail`, `fork` or `field`), `opts`, and optionally `showIf: { qid, opt }` and `fieldType`, exactly as in the `questions_asked` event below); answer it the same way, with `answers`. A running sub-agent (e.g. `"read_swim_board"`) is listed with `status: "InProgress"` - it blocks the conversation until its question is answered or it is cancelled, and its `id` is what the `/cancel` endpoint takes. Only `PendingApproval` entries are answerable/resolvable. Everything else is a gated write/destructive call - resolve via `.../resolve`. An empty array means the conversation has nothing outstanding - if the frontend appears "stuck" waiting for approval, calling this endpoint is the way to tell whether there's really a request to resolve or whether the client's local state is just out of sync.
 
 ---
@@ -278,6 +278,7 @@ Consume with `curl -N` (disables buffering) or an `EventSource`/SSE client.
 | `kind` | `id` is | Open with |
 |---|---|---|
 | `session` | session id | `GET /api/sessions/{id}` |
+| `timedSwim` | timed swim id (one resource per swim) | `GET /api/timed-swims/{id}` |
 
 `action` is `created`, `updated` or `deleted`. A `deleted` resource no longer exists, so render it as a non-tappable card. `label` is a short title for the card (absent for `deleted`).
 
@@ -424,6 +425,9 @@ The scale metrics use when a request names none, already resolved, plus the defa
 How a swim went, as opposed to how much was swum: a time for a distance and stroke (the "event" is just `dist` + `stroke`, e.g. 25 free), logged like a set in a gym app with its start, finish, intensity and resistance gear. Usually logged during a practice (`sessionId` set, as a plain reference) and sometimes standalone, such as a race result. **Timed swims never count toward `/api/sessions/metrics`**; they have their own metrics (below).
 
 Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, `Push`).
+
+### Logging through the chat
+The AI can log timed swims with the gated `create_timed_swims` tool: 1 to 50 swims per call, one approval card, all saved or none. They are always standalone (`sessionId` is `null`), and the rules under `POST` apply. When effort is described in words, the AI first reads the caller's wording with the read-only `get_effort_mappings` tool: the effort terms saved from swim-board interviews and the custom effort scale from preferences. It is told to ask, not estimate, when neither gives one percent.
 
 ### `POST /api/timed-swims`
 **Body:**
