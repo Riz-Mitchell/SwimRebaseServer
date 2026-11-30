@@ -63,7 +63,7 @@ public class TimedSwim
     /// whole with the swim, never queried at the SQL level.</summary>
     public string SplitsJson { get; set; } = "[]";
 
-    /// <summary>Denormalized: <see cref="Calculations.StrokeRateCalculator.Compute"/> over the splits, stored at write time.</summary>
+    /// <summary>The whole swim's stroke rate in cycles/min, as the client sent it; never derived from the splits. Null means unspecified.</summary>
     public double? StrokeRateCyclesPerMinute { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

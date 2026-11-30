@@ -134,6 +134,57 @@ public class TimedSwimServiceTests
         Assert.Empty(repo.Swims);
     }
 
+    [Theory]
+    [InlineData(40.0)]
+    [InlineData(30.7)]
+    [InlineData(null)]
+    public async Task The_stroke_rate_is_saved_as_sent_and_never_derived_from_the_splits(double? rate)
+    {
+        var (service, repo) = Build();
+
+        var view = await service.LogAsync(User, Request() with { StrokeRateCyclesPerMinute = rate, Splits = [new(12.5m, 6, 58)] }, default);
+
+        Assert.Equal(rate, view.StrokeRateCyclesPerMinute);
+        Assert.Equal(rate, repo.Swims.Single().StrokeRateCyclesPerMinute);
+    }
+
+    [Fact]
+    public async Task Updating_without_a_stroke_rate_clears_it()
+    {
+        var (service, _) = Build();
+        var logged = await service.LogAsync(User, Request() with { StrokeRateCyclesPerMinute = 50 }, default);
+
+        Assert.Null((await service.UpdateAsync(User, logged.Id, Request(), default)).StrokeRateCyclesPerMinute);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public async Task A_stroke_rate_of_zero_or_less_is_rejected_and_not_saved(double rate)
+    {
+        var (service, repo) = Build();
+
+        var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request() with { StrokeRateCyclesPerMinute = rate }, default));
+
+        Assert.Contains("strokeRateCyclesPerMinute must be > 0", ex.Problems);
+        Assert.Empty(repo.Swims);
+    }
+
+    [Theory]
+    [InlineData(25)]
+    [InlineData(30)]
+    public async Task A_split_at_or_past_the_swims_distance_is_rejected_on_log_and_update(int distance)
+    {
+        var (service, repo) = Build();
+        var logged = await service.LogAsync(User, Request(), default);
+        var bad = Request(seconds: 11.0) with { Splits = [new(distance, 6, null)] };
+
+        await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, bad, default));
+        await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.UpdateAsync(User, logged.Id, bad, default));
+
+        Assert.Equal(12.4, Assert.Single(repo.Swims).Seconds);
+    }
+
     [Fact]
     public async Task Updating_without_an_intensity_clears_it()
     {
