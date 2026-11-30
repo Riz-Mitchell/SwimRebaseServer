@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sessions.Application.Services;
 using Sessions.Domain.Models;
 
@@ -66,6 +68,69 @@ public class TimedSwimServiceTests
         var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, Request(intensity: intensity), default));
 
         Assert.Contains("intensity must be between 1 and 100", ex.Problems);
+        Assert.Empty(repo.Swims);
+    }
+
+    [Theory]
+    [InlineData(Stroke.Free, SwimMode.Swim)]
+    [InlineData(Stroke.Back, SwimMode.Kick)]
+    [InlineData(Stroke.Breast, SwimMode.Pull)]
+    [InlineData(Stroke.Fly, SwimMode.Swim)]
+    [InlineData(Stroke.Im, SwimMode.Kick)]
+    public async Task Each_allowed_stroke_and_mode_is_saved_as_sent(Stroke stroke, SwimMode mode)
+    {
+        var (service, _) = Build();
+
+        var view = await service.LogAsync(User, Request() with { Stroke = stroke, Mode = mode }, default);
+
+        Assert.Equal((stroke, mode), (view.Stroke, view.Mode));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Stroke.Choice)]
+    [InlineData((Stroke)99)]
+    public async Task A_missing_or_disallowed_stroke_is_rejected_on_log_and_update(Stroke? stroke)
+    {
+        var (service, repo) = Build();
+        var logged = await service.LogAsync(User, Request(), default);
+        var bad = Request(seconds: 11.0) with { Stroke = stroke };
+
+        var onLog = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, bad, default));
+        await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.UpdateAsync(User, logged.Id, bad, default));
+
+        Assert.Equal("stroke is required and must be one of Free, Back, Breast, Fly, Im", Assert.Single(onLog.Problems));
+        Assert.Equal(12.4, Assert.Single(repo.Swims).Seconds);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(SwimMode.Drill)]
+    [InlineData(SwimMode.Scull)]
+    [InlineData((SwimMode)42)]
+    public async Task A_missing_or_disallowed_mode_is_rejected_on_log_and_update(SwimMode? mode)
+    {
+        var (service, repo) = Build();
+        var logged = await service.LogAsync(User, Request(), default);
+        var bad = Request(seconds: 11.0) with { Mode = mode };
+
+        var onLog = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, bad, default));
+        await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.UpdateAsync(User, logged.Id, bad, default));
+
+        Assert.Equal("mode is required and must be one of Swim, Kick, Pull", Assert.Single(onLog.Problems));
+        Assert.Equal(12.4, Assert.Single(repo.Swims).Seconds);
+    }
+
+    [Fact]
+    public async Task A_request_body_without_a_stroke_or_mode_does_not_default_to_a_freestyle_swim()
+    {
+        var (service, repo) = Build();
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
+        var request = JsonSerializer.Deserialize<LogTimedSwimRequest>("""{ "performedOn": "2026-11-23", "course": "Scm", "dist": 25, "seconds": 12.4 }""", options)!;
+
+        var ex = await Assert.ThrowsAsync<InvalidTimedSwimException>(() => service.LogAsync(User, request, default));
+
+        Assert.Equal(2, ex.Problems.Count);
         Assert.Empty(repo.Swims);
     }
 
