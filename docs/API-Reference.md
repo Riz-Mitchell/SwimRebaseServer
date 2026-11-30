@@ -439,6 +439,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   "intensity": 85,
   "startType": "Push | Dive",
   "finish": "Hand | Head | Feet",
+  "strokeRateCyclesPerMinute": 56.5,
   "resistances": [
     { "kind": "Sponges", "count": 2 },
     { "kind": "Parachute", "widthCm": 30, "heightCm": 20 },
@@ -450,7 +451,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   ]
 }
 ```
-`sessionId`, `intensity`, `startType`, `finish`, `resistances` and `splits` are optional.
+`sessionId`, `intensity`, `startType`, `finish`, `strokeRateCyclesPerMinute`, `resistances` and `splits` are optional.
 
 - `startType` defaults to `Dive` and `finish` to `Hand` when left out or sent as `null`. The two default independently, and every swim has both.
 
@@ -459,7 +460,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 - `seconds` is the whole swim's time and is always required; splits are extra detail on top of it.
 - `intensity` is the effort as a percent of maximum: a whole number from 1 to 100, or `null` when left out. The server saves it exactly as sent, with no default and no mapping, so the client turns its own effort terms into the percent. A swim's identity is the combination of stroke, distance, intensity, start, finish and resistance; there is no separate label.
 - A split is a checkpoint before the finish, so `distanceFromStart` must be below `dist`. The finish time is `seconds`, not a split.
-- `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes.
+- `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes. The top-level one is the whole swim's rate: a number above 0, saved exactly as sent, or `null` when left out. It is never worked out from the splits' own rates, which are separate, optional whole numbers.
 - `resistances` lists the gear used. A swim can carry several kinds at once, but **each kind only once**.
 
 | `kind` | Fields (all required) |
@@ -471,12 +472,12 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 
 Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decimal places and at most 999999.99. A field a kind does not use (a `count` on `DragSuit`) is rejected. A parachute is sent as its dimensions, not as a saved size's id (see Saved parachute sizes below).
 
-**Validation (400):** a `stroke` and `mode` from the lists above, `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
+**Validation (400):** a `stroke` and `mode` from the lists above, `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, a top-level `strokeRateCyclesPerMinute` above 0 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
 
 **Response:** `TimedSwimResponse`. `400` with `{ error, problems }` listing everything to fix; nothing is saved.
 
 ### `PUT /api/timed-swims/{id}`
-Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. An `intensity` left out or sent as `null` clears the stored one. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
+Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. An `intensity` or top-level `strokeRateCyclesPerMinute` left out or sent as `null` clears the stored one. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
 
 ### `DELETE /api/timed-swims/{id}`
 `204`, or `404` if it is not the caller's.
@@ -556,7 +557,7 @@ Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 
   "createdAt": "ISO-8601 timestamp"
 }
 ```
-`startType` and `finish` are never `null`. `unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
+`startType` and `finish` are never `null`. `unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the value last sent, or `null`. Swims saved before it became client-set keep the average of their splits' rates until edited.
 
 ### Saved parachute sizes — `/api/timed-swims/parachute-sizes`
 The caller's own named parachute sizes, to pick from when logging. A swim does **not** reference a size: send the chosen size's `widthCm` and `heightCm` in the swim's `Parachute` resistance. Editing or deleting a size therefore never changes a logged swim.

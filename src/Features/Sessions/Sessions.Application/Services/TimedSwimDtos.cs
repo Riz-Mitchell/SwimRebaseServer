@@ -25,7 +25,8 @@ public sealed record LogTimedSwimRequest(
     StartType? StartType,
     FinishReference? Finish,
     List<ResistanceItem>? Resistances,
-    List<SplitDto>? Splits);
+    List<SplitDto>? Splits,
+    double? StrokeRateCyclesPerMinute = null);
 
 /// <summary>What a timed-swim list can be narrowed by. Every field is optional; repeat a value in the wire form for several matches.</summary>
 public sealed record TimedSwimFilter(

@@ -119,7 +119,7 @@ public sealed class TimedSwimService(
         List<string> problems =
         [
             .. TimedSwimValidator.ValidateStrokeAndMode(request.Stroke, request.Mode),
-            .. TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity),
+            .. TimedSwimValidator.Validate(request.Dist, request.Seconds, resistances, splits, request.Intensity, request.StrokeRateCyclesPerMinute),
         ];
         if (problems.Count > 0)
         {
@@ -144,7 +144,7 @@ public sealed class TimedSwimService(
         timedSwim.StartType = request.StartType ?? TimedSwim.DefaultStartType;
         timedSwim.Finish = request.Finish ?? TimedSwim.DefaultFinish;
         timedSwim.SplitsJson = SessionJson.Serialize(splits);
-        timedSwim.StrokeRateCyclesPerMinute = StrokeRateCalculator.Compute(splits);
+        timedSwim.StrokeRateCyclesPerMinute = request.StrokeRateCyclesPerMinute;
     }
 
     private TimedSwimNotFoundException NotFound(Guid userId, Guid id)

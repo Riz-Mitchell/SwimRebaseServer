@@ -18,13 +18,14 @@ public static class TimedSwimValidator
         return errors;
     }
 
-    public static List<string> Validate(decimal dist, double seconds, IReadOnlyList<ResistanceItem> resistances, IReadOnlyList<Split> splits, int? intensity = null)
+    public static List<string> Validate(decimal dist, double seconds, IReadOnlyList<ResistanceItem> resistances, IReadOnlyList<Split> splits, int? intensity = null, double? strokeRate = null)
     {
         var errors = new List<string>();
         if (dist < 1) errors.Add("dist must be >= 1");
         if (decimal.Round(dist, 2) != dist) errors.Add("dist can have at most 2 decimal places");
         if (seconds <= 0) errors.Add("seconds must be > 0");
         if (intensity is < Intensity.Min or > Intensity.Max) errors.Add($"intensity must be between {Intensity.Min} and {Intensity.Max}");
+        if (strokeRate <= 0) errors.Add("strokeRateCyclesPerMinute must be > 0");
         errors.AddRange(ResistanceCatalog.Validate(resistances));
 
         var lastDistance = 0m;
