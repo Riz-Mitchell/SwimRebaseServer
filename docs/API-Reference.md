@@ -433,8 +433,8 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   "performedOn": "yyyy-MM-dd",
   "course": "Scy | Scm | Lcm",
   "dist": 25,
-  "stroke": "free | back | breast | fly | im | choice",
-  "mode": "swim | kick | pull | drill | scull",
+  "stroke": "free | back | breast | fly | im",
+  "mode": "swim | kick | pull",
   "seconds": 11.84,
   "intensity": 85,
   "startType": "Push | Dive",
@@ -455,6 +455,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 - `startType` defaults to `Dive` and `finish` to `Hand` when left out or sent as `null`. The two default independently, and every swim has both.
 
 - `sessionId`, when sent, must be one of the caller's own sessions; otherwise the request is a `400` with `{ error, problems }` and nothing is saved. If that session is later deleted the swim is kept and its `sessionId` becomes `null`.
+- `stroke` and `mode` are required and have no default. They take only the values above: sessions also allow the `choice` stroke and the `drill` and `scull` modes, but timed swims do not.
 - `seconds` is the whole swim's time and is always required; splits are extra detail on top of it.
 - `intensity` is the effort as a percent of maximum: a whole number from 1 to 100, or `null` when left out. The server saves it exactly as sent, with no default and no mapping, so the client turns its own effort terms into the percent. A swim's identity is the combination of stroke, distance, intensity, start, finish and resistance; there is no separate label.
 - A split is a checkpoint before the finish, so `distanceFromStart` must be below `dist`. The finish time is `seconds`, not a split.
@@ -470,7 +471,7 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 
 Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decimal places and at most 999999.99. A field a kind does not use (a `count` on `DragSuit`) is rejected. A parachute is sent as its dimensions, not as a saved size's id (see Saved parachute sizes below).
 
-**Validation (400):** `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
+**Validation (400):** a `stroke` and `mode` from the lists above, `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
 
 **Response:** `TimedSwimResponse`. `400` with `{ error, problems }` listing everything to fix; nothing is saved.
 
@@ -570,6 +571,11 @@ The caller's own named parachute sizes, to pick from when logging. A swim does *
 A size is `{ "id": "guid", "name": "Small", "widthCm": 30, "heightCm": 20, "areaCm2": 600 }`.
 
 `name` is trimmed, required, at most 40 characters and unique among the caller's sizes ignoring case. `widthCm` and `heightCm` are above 0, at most 999999.99, with at most 2 decimal places. A swimmer can save up to 20. A broken rule is a `400` with `{ error, problems }`. An id that is not the caller's is a `404`.
+
+### Breaking changes to strokes and modes
+- `POST` and `PUT` now require `stroke` and `mode`. Leaving one out used to save the swim as `Free` or `Swim`; it is now a `400` with `{ error, problems }`.
+- The `Choice` stroke and the `Drill` and `Scull` modes are rejected with a `400`, as is a number that matches no stroke or mode. Sessions are unchanged.
+- Swims already logged with `Choice`, `Drill` or `Scull` are kept unchanged: they still read, filter and count in metrics, but a `PUT` must change them to an allowed value.
 
 ### Breaking changes to resistances
 - The kinds are now `Sponges`, `Parachute`, `DragSuit` and `PowerTower`. `StretchCord`, `WeightedBelt`, `DragBucket` and `Other` are rejected with a `400`.
