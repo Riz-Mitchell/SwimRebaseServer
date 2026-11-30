@@ -1,7 +1,7 @@
 using 'main.bicep'
 
 param environmentName = 'tst'
-param planSku = 'F1'
+param planSku = 'B1'
 param webAppName = 'aueast-swimrebase-tst-app'
 param vaultName = 'aueast-swimrebase-tst-kv'
 param aspNetCoreEnvironment = 'TST'
