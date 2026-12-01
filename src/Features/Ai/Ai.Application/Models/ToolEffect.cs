@@ -26,6 +26,7 @@ public sealed record ToolResource(string Kind, Guid Id, string Action, string? L
 public static class ToolResourceKinds
 {
     public const string Session = "session";
+    public const string TimedSwim = "timedSwim";
 }
 
 public static class ToolResourceActions

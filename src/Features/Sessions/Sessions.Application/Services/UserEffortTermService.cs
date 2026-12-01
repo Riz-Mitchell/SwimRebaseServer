@@ -38,6 +38,10 @@ public sealed class UserEffortTermService(
     /// <summary>Longer wording is a sentence or note rather than an effort name.</summary>
     public const int MaxPhraseLength = 40;
 
+    /// <summary>The swimmer's own saved wording, easiest first.</summary>
+    public async Task<IReadOnlyList<UserEffortTerm>> ListAsync(Guid userId, CancellationToken cancellationToken) =>
+        (await terms.ListAsync(userId, cancellationToken)).OrderBy(t => t.Percent).ThenBy(t => t.Phrase, StringComparer.Ordinal).ToList();
+
     public async Task<IIntensityMapper> MapperAsync(Guid userId, CancellationToken cancellationToken) =>
         new PersonalIntensityMapper(await terms.ListAsync(userId, cancellationToken));
 

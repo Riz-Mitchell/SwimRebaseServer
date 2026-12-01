@@ -23,6 +23,12 @@ public sealed record Split
 /// </summary>
 public class TimedSwim
 {
+    /// <summary>What a swim logged without a start counts as.</summary>
+    public const StartType DefaultStartType = StartType.Dive;
+
+    /// <summary>What a swim logged without a finish counts as.</summary>
+    public const FinishReference DefaultFinish = FinishReference.Hand;
+
     public Guid Id { get; set; }
 
     public Guid OwnerId { get; set; }
@@ -43,15 +49,12 @@ public class TimedSwim
     /// <summary>The swim's total time. Always required - splits are optional detail on top of it, not a substitute for it.</summary>
     public double Seconds { get; set; }
 
-    /// <summary>Effort as written or said ("easy", "80%", "race pace"). Mapped to <see cref="Intensity"/> on save.</summary>
-    public string? Effort { get; set; }
-
-    /// <summary>On the global 1-10 scale; null means unspecified. Only the level is kept, matching <see cref="SessionFact.Intensity"/>.</summary>
+    /// <summary>The effort as a percent of maximum (1-100), as the client sent it; null means unspecified.</summary>
     public int? Intensity { get; set; }
 
-    public StartType? StartType { get; set; }
+    public StartType StartType { get; set; } = DefaultStartType;
 
-    public FinishReference? Finish { get; set; }
+    public FinishReference Finish { get; set; } = DefaultFinish;
 
     /// <summary>The gear the swim was done with (sponges, parachute, ...); empty when unresisted. Replaced as a whole on edit.</summary>
     public List<TimedSwimResistance> Resistances { get; set; } = [];
@@ -60,7 +63,7 @@ public class TimedSwim
     /// whole with the swim, never queried at the SQL level.</summary>
     public string SplitsJson { get; set; } = "[]";
 
-    /// <summary>Denormalized: <see cref="Calculations.StrokeRateCalculator.Compute"/> over the splits, stored at write time.</summary>
+    /// <summary>The whole swim's stroke rate in cycles/min, as the client sent it; never derived from the splits. Null means unspecified.</summary>
     public double? StrokeRateCyclesPerMinute { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }

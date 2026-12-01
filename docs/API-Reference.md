@@ -217,7 +217,7 @@ List still-open tool requests (`PendingApproval`, or `InProgress` for a running 
   { "id": "guid", "conversationId": "guid", "status": "PendingApproval|InProgress", "assistantMessageId": "guid", "toolName": "string", "inputJson": "string", "preview": "string|null", "createdAt": "datetime" }
 ]
 ```
-`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance); `null` otherwise.
+`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance; `create_timed_swims`: one line per swim); `null` otherwise.
 `toolName` is `"ask_user_question"` for a pending question (parse `question`/`options` out of `inputJson`) - resolve those via `POST /api/ai/tool-requests/{toolExecutionRequestId}/answer`. A sub-agent's question has a different `toolName` (e.g. `"ask"` for the swim-board questionnaire - parse `questions[]` out of `inputJson`; each has `id`, `q`, `kind` (`detail`, `fork` or `field`), `opts`, and optionally `showIf: { qid, opt }` and `fieldType`, exactly as in the `questions_asked` event below); answer it the same way, with `answers`. A running sub-agent (e.g. `"read_swim_board"`) is listed with `status: "InProgress"` - it blocks the conversation until its question is answered or it is cancelled, and its `id` is what the `/cancel` endpoint takes. Only `PendingApproval` entries are answerable/resolvable. Everything else is a gated write/destructive call - resolve via `.../resolve`. An empty array means the conversation has nothing outstanding - if the frontend appears "stuck" waiting for approval, calling this endpoint is the way to tell whether there's really a request to resolve or whether the client's local state is just out of sync.
 
 ---
@@ -278,6 +278,7 @@ Consume with `curl -N` (disables buffering) or an `EventSource`/SSE client.
 | `kind` | `id` is | Open with |
 |---|---|---|
 | `session` | session id | `GET /api/sessions/{id}` |
+| `timedSwim` | timed swim id (one resource per swim) | `GET /api/timed-swims/{id}` |
 
 `action` is `created`, `updated` or `deleted`. A `deleted` resource no longer exists, so render it as a non-tappable card. `label` is a short title for the card (absent for `deleted`).
 
@@ -421,9 +422,33 @@ The scale metrics use when a request names none, already resolved, plus the defa
 
 ## Timed swims — `/api/timed-swims`
 
-How a swim went, as opposed to how much was swum: a time for a distance and stroke (the "event" is just `dist` + `stroke`, e.g. 25 free), logged like a set in a gym app with its start, finish, effort and resistance gear. Usually logged during a practice (`sessionId` set, as a plain reference) and sometimes standalone, such as a race result. **Timed swims never count toward `/api/sessions/metrics`**; they have their own metrics (below).
+How a swim went, as opposed to how much was swum: a time for a distance and stroke (the "event" is just `dist` + `stroke`, e.g. 25 free), logged like a set in a gym app with its start, finish, intensity and resistance gear. Usually logged during a practice (`sessionId` set, as a plain reference) and sometimes standalone, such as a race result. **Timed swims never count toward `/api/sessions/metrics`**; they have their own metrics (below).
 
 Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, `Push`).
+
+### Logging through the chat
+The AI can log timed swims with the gated `create_timed_swims` tool: 1 to 50 swims per call, one approval card, all saved or none. They are always standalone (`sessionId` is `null`), and the rules under `POST` apply. When effort is described in words, the AI first reads the caller's wording with the read-only `get_effort_mappings` tool: the effort terms saved from swim-board interviews and the custom effort scale from preferences. It is told to ask, not estimate, when neither gives one percent.
+
+#### Practice defaults
+To save follow-up questions (voice logging, say), the client may append a `<practice_defaults>` block to the `message` text of `POST /api/ai/conversations/messages` or `.../{conversationId}/messages`. There is no separate request field, and the server does not parse or check the block; the AI reads it.
+
+```text
+I did a 25m at submax with 55 stroke rate and 11.2 seconds
+
+<practice_defaults>
+Use these only for details I didn't say. What I say takes priority.
+Today: 2026-12-01
+Pool: scm
+Stroke: free
+Effort: easy=60, submax=90, max=100
+Stroke rate: cycles per minute
+</practice_defaults>
+```
+
+- Every line is optional. `Today` is the user's local date, `Pool` is `scy`, `scm` or `lcm`, and `Stroke rate` is `cycles per minute` or `arm strokes per minute`.
+- The AI is told that what the user says wins, the newest block replaces earlier ones, and its `Effort` list comes before the saved wording. Anything still unknown is asked for.
+- Send it with every new message, since older messages can be summarised. `/resolve` and `/answer` need only the user's own words.
+- The block is stored as part of the message, so it comes back in chat history; hide it when displaying. Put the user's words first, because a new chat's temporary title is cut from the start of the message.
 
 ### `POST /api/timed-swims`
 **Body:**
@@ -433,48 +458,51 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
   "performedOn": "yyyy-MM-dd",
   "course": "Scy | Scm | Lcm",
   "dist": 25,
-  "stroke": "free | back | breast | fly | im | choice",
-  "mode": "swim | kick | pull | drill | scull",
+  "stroke": "free | back | breast | fly | im",
+  "mode": "swim | kick | pull",
   "seconds": 11.84,
-  "effort": "string|null",
-  "startType": "Push | Dive | null",
-  "finish": "Hand | Head | Feet | null",
+  "intensity": 85,
+  "startType": "Push | Dive",
+  "finish": "Hand | Head | Feet",
+  "strokeRateCyclesPerMinute": 56.5,
   "resistances": [
     { "kind": "Sponges", "count": 2 },
-    { "kind": "Parachute", "widthCm": 30, "heightCm": 20 }
+    { "kind": "Parachute", "widthCm": 30, "heightCm": 20 },
+    { "kind": "DragSuit" },
+    { "kind": "PowerTower", "weight": 25, "weightUnit": "Lbs" }
   ],
   "splits": [
     { "distanceFromStart": 12.5, "seconds": 5.6, "strokeRateCyclesPerMinute": 58 }
   ]
 }
 ```
-`sessionId`, `effort`, `startType`, `finish`, `resistances` and `splits` are optional.
+`sessionId`, `intensity`, `startType`, `finish`, `strokeRateCyclesPerMinute`, `resistances` and `splits` are optional.
+
+- `startType` defaults to `Dive` and `finish` to `Hand` when left out or sent as `null`. The two default independently, and every swim has both.
 
 - `sessionId`, when sent, must be one of the caller's own sessions; otherwise the request is a `400` with `{ error, problems }` and nothing is saved. If that session is later deleted the swim is kept and its `sessionId` becomes `null`.
+- `stroke` and `mode` are required and have no default. They take only the values above: sessions also allow the `choice` stroke and the `drill` and `scull` modes, but timed swims do not.
 - `seconds` is the whole swim's time and is always required; splits are extra detail on top of it.
-- `effort` is free text ("easy", "80%", "race pace") and is mapped to the same percent `intensity` as a session part, using the swimmer's own effort terms first. It is `null` when the text can't be mapped. A swim's identity is the combination of stroke, distance, effort, start, finish and resistance; there is no separate label.
+- `intensity` is the effort as a percent of maximum: a whole number from 1 to 100, or `null` when left out. The server saves it exactly as sent, with no default and no mapping, so the client turns its own effort terms into the percent. A swim's identity is the combination of stroke, distance, intensity, start, finish and resistance; there is no separate label.
 - A split is a checkpoint before the finish, so `distanceFromStart` must be below `dist`. The finish time is `seconds`, not a split.
-- `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes.
-- `resistances` lists the gear used, up to 10 items. Measures are metric. A swim can carry several kinds at once.
+- `strokeRateCyclesPerMinute` counts full stroke cycles, not individual arm strokes. The top-level one is the whole swim's rate: a number above 0, saved exactly as sent, or `null` when left out. It is never worked out from the splits' own rates, which are separate, optional whole numbers.
+- `resistances` lists the gear used. A swim can carry several kinds at once, but **each kind only once**.
 
-| `kind` | Requires | May also have |
-|---|---|---|
-| `Sponges` | `count` | `note` |
-| `Parachute` | `widthCm`, `heightCm` | `note` |
-| `StretchCord` | `lengthCm` | `tensionLevel` (1-10), `note` |
-| `WeightedBelt` | `weightKg` | `note` |
-| `DragSuit` | nothing | `note` |
-| `DragBucket` | nothing | `note` |
-| `Other` | `note` | |
+| `kind` | Fields (all required) |
+|---|---|
+| `Sponges` | `count`, a whole number |
+| `Parachute` | `widthCm`, `heightCm` |
+| `DragSuit` | none |
+| `PowerTower` | `weight`, and `weightUnit` (`Kg | Lbs`) |
 
-Numbers must be above 0 and `note` is at most 160 characters. A measure a kind does not use (a `weightKg` on `Sponges`) is rejected.
+Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decimal places and at most 999999.99. A field a kind does not use (a `count` on `DragSuit`) is rejected. A parachute is sent as its dimensions, not as a saved size's id (see Saved parachute sizes below).
 
-**Validation (400):** `dist >= 1` with at most 2 decimal places, `seconds > 0`, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
+**Validation (400):** a `stroke` and `mode` from the lists above, `dist >= 1` with at most 2 decimal places, `seconds > 0`, `intensity` from 1 to 100 when sent, a top-level `strokeRateCyclesPerMinute` above 0 when sent, the resistance rules above, and splits strictly increasing in both distance and seconds, finish before `dist` and `seconds`, with a rate above 0.
 
 **Response:** `TimedSwimResponse`. `400` with `{ error, problems }` listing everything to fix; nothing is saved.
 
 ### `PUT /api/timed-swims/{id}`
-Replaces the swim with the body, which has the same shape as `POST`. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
+Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. An `intensity` or top-level `strokeRateCyclesPerMinute` left out or sent as `null` clears the stored one. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
 
 ### `DELETE /api/timed-swims/{id}`
 `204`, or `404` if it is not the caller's.
@@ -491,7 +519,7 @@ Fastest first. All parameters optional; repeat a parameter for several values (`
 | `minPercent`, `maxPercent` | Bounds on intensity, 1-100. Swims with no intensity are left out when either is set |
 | `minIntensity`, `maxIntensity` | The earlier 1-10 bounds (a level covers the percents of its tens band); `minPercent`/`maxPercent` win when both are sent |
 | `startTypes` | `Push | Dive` |
-| `resistanceKinds` | Swims with any of these kinds of gear: `Sponges | Parachute | StretchCord | DragSuit | WeightedBelt | DragBucket | Other` |
+| `resistanceKinds` | Swims with any of these kinds of gear: `Sponges | Parachute | DragSuit | PowerTower` |
 | `hasResistance` | `true` for swims with gear, `false` for without |
 
 Examples: `?strokes=free&distances=25` (25 free times, best first), `?hasResistance=false&startTypes=Dive` (unresisted dive starts).
@@ -516,7 +544,7 @@ Filter, group and measure timed swims. This is separate from `/api/sessions/metr
 | `thenBy` | A second dimension, for a request with exactly one `groupBy` |
 | `measure` | `count` (default), `bestTime` (fastest, in seconds), `avgTime` (mean seconds) or `avgIntensity` (mean percent of the swims that have one) |
 
-A swim with several kinds of gear counts under each kind when grouping by `resistanceKind`; a swim with none counts under `none`. A swim with no start or finish is grouped under `unspecified`. Time measures only compare like with like, so group by `distance` and `stroke` (or filter to one event); when a time measure mixes events the response has `mixedEvents: true`.
+A swim with several kinds of gear counts under each kind when grouping by `resistanceKind`; a swim with none counts under `none`. Every swim has a start and a finish (see the defaults under `POST`), so grouping by `startType` or `finish` has no `unspecified` group. Time measures only compare like with like, so group by `distance` and `stroke` (or filter to one event); when a time measure mixes events the response has `mixedEvents: true`.
 
 Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 25 free by start), `?distances=50&strokes=free&groupBy=resistanceKind&measure=avgTime` (average 50 free time by gear), `?groupBy=distance&thenBy=stroke&measure=bestTime` (personal bests), `?groupBy=month&measure=count`.
 
@@ -540,23 +568,59 @@ Examples: `?distances=25&strokes=free&groupBy=startType&measure=bestTime` (best 
   "stroke": "Free",
   "mode": "Swim",
   "seconds": 11.84,
-  "effort": "max",
   "intensity": 100,
-  "startType": "Push | Dive | null",
-  "finish": "Hand | Head | Feet | null",
+  "startType": "Push | Dive",
+  "finish": "Hand | Head | Feet",
   "resistances": [
-    { "kind": "Sponges", "count": 2, "widthCm": null, "heightCm": null, "lengthCm": null, "weightKg": null, "tensionLevel": null, "note": null, "areaCm2": null },
-    { "kind": "Parachute", "count": null, "widthCm": 30, "heightCm": 20, "lengthCm": null, "weightKg": null, "tensionLevel": null, "note": null, "areaCm2": 600 }
+    { "kind": "Sponges", "count": 2, "widthCm": null, "heightCm": null, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": null },
+    { "kind": "Parachute", "count": null, "widthCm": 30, "heightCm": 20, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": 600 },
+    { "kind": "DragSuit", "count": null, "widthCm": null, "heightCm": null, "weight": null, "weightUnit": null, "weightKg": null, "areaCm2": null },
+    { "kind": "PowerTower", "count": null, "widthCm": null, "heightCm": null, "weight": 25, "weightUnit": "Lbs", "weightKg": 11.34, "areaCm2": null }
   ],
   "splits": [{ "distanceFromStart": 12.5, "seconds": 5.6, "strokeRateCyclesPerMinute": 58 }],
   "strokeRateCyclesPerMinute": 58.0,
   "createdAt": "ISO-8601 timestamp"
 }
 ```
-`unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, and `areaCm2` is derived for a parachute. The top-level `strokeRateCyclesPerMinute` is the average of the splits' rates, to one decimal place, and `null` when no split has one.
+`startType` and `finish` are never `null`. `unit` is derived from `course` (yards for `Scy`). `resistances` is an empty array when there was none, `areaCm2` is derived for a parachute, and `weightKg` is derived for a power tower (`weight` in kilograms, 1 lb = 0.45359237 kg, rounded to 2 decimal places). `weight` and `weightUnit` come back as they were entered. `areaCm2` and `weightKg` are ignored if sent. The top-level `strokeRateCyclesPerMinute` is the value last sent, or `null`. Swims saved before it became client-set keep the average of their splits' rates until edited.
+
+### Saved parachute sizes — `/api/timed-swims/parachute-sizes`
+The caller's own named parachute sizes, to pick from when logging. A swim does **not** reference a size: send the chosen size's `widthCm` and `heightCm` in the swim's `Parachute` resistance. Editing or deleting a size therefore never changes a logged swim.
+
+| Call | Body | Response |
+|---|---|---|
+| `GET /api/timed-swims/parachute-sizes` | | Array of sizes, by name ignoring case |
+| `POST /api/timed-swims/parachute-sizes` | `{ "name": "Small", "widthCm": 30, "heightCm": 20 }` | The saved size |
+| `PUT /api/timed-swims/parachute-sizes/{id}` | The same shape; replaces the size | The updated size, or `404` |
+| `DELETE /api/timed-swims/parachute-sizes/{id}` | | `204`, or `404` |
+
+A size is `{ "id": "guid", "name": "Small", "widthCm": 30, "heightCm": 20, "areaCm2": 600 }`.
+
+`name` is trimmed, required, at most 40 characters and unique among the caller's sizes ignoring case. `widthCm` and `heightCm` are above 0, at most 999999.99, with at most 2 decimal places. A swimmer can save up to 20. A broken rule is a `400` with `{ error, problems }`. An id that is not the caller's is a `404`.
+
+### Breaking changes to strokes and modes
+- `POST` and `PUT` now require `stroke` and `mode`. Leaving one out used to save the swim as `Free` or `Swim`; it is now a `400` with `{ error, problems }`.
+- The `Choice` stroke and the `Drill` and `Scull` modes are rejected with a `400`, as is a number that matches no stroke or mode. Sessions are unchanged.
+- Swims already logged with `Choice`, `Drill` or `Scull` are kept unchanged: they still read, filter and count in metrics, but a `PUT` must change them to an allowed value.
+
+### Breaking changes to resistances
+- The kinds are now `Sponges`, `Parachute`, `DragSuit` and `PowerTower`. `StretchCord`, `WeightedBelt`, `DragBucket` and `Other` are rejected with a `400`.
+- `note`, `lengthCm` and `tensionLevel` are gone from requests and responses. Like any unknown field, they are ignored if sent.
+- `weightKg` is now response-only; send `weight` and `weightUnit`.
+- A kind can be listed only once per swim. A swim logged earlier with a repeat still reads, but an edit must remove it.
+- Stored gear of a removed kind was **permanently deleted**, along with every note. The swims were kept, so one with no other gear now counts as unresisted.
+
+### Start and finish defaults
+`startType` and `finish` used to be nullable. They now default to `Dive` and `Hand`, and swims logged earlier without them were updated to those values. They can no longer be told apart from swims logged as `Dive` or `Hand`.
+
+### Breaking change: effort text removed
+- `effort` is gone from the request and response. Send `intensity` instead.
+- `effort` is ignored if sent, like any unknown field. A client that still sends only `effort` saves a swim with no intensity, and its `PUT` clears the stored one.
+- Intensity values already stored were kept. The old effort text was **permanently deleted**.
+- Your saved effort terms and `defaultEffort` do not apply to timed swims. Sessions still map effort text as before.
 
 ### Breaking changes from the first version
-`includeInMetrics` is gone from the request and response, and so is its effect on `/api/sessions/metrics`. The free-text `resistance: { type, load }` is replaced by `resistances`; swims logged earlier keep their old wording as one `Other` resistance with it in `note`. The `resistanceTypes` list filter is now `resistanceKinds`.
+`includeInMetrics` is gone from the request and response, and so is its effect on `/api/sessions/metrics`. The free-text `resistance: { type, load }` is replaced by `resistances`; the old wording of swims logged earlier was later deleted with `Other` (see above). The `resistanceTypes` list filter is now `resistanceKinds`.
 
 ---
 
@@ -613,7 +677,7 @@ These return **`403 { "error": "AI consent required", "code": "ai_consent_requir
 
 ## Account — `/api/account`
 
-Deleting an account is two calls, so a stray request can never delete anything. Deletion is permanent: it removes the user's sessions, chats and uploaded images, profile, subscription record, analytics events and their sign-in. It does **not** cancel an App Store or Google Play subscription - tell the user to cancel it in their store settings.
+Deleting an account is two calls, so a stray request can never delete anything. Deletion is permanent: it removes the user's sessions, timed swims, saved parachute sizes, chats and uploaded images, profile, subscription record, analytics events and their sign-in. It does **not** cancel an App Store or Google Play subscription - tell the user to cancel it in their store settings.
 
 ### `POST /api/account/deletion`
 Starts a deletion; nothing is deleted yet. The user must have signed in (phone OTP) within the last 5 minutes.

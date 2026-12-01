@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Sessions.Domain.Calculations;
 using Sessions.Domain.Models;
 
@@ -40,9 +42,10 @@ public class TimedSwimValidatorTests
     [Fact]
     public void Resistance_missing_its_required_measure_is_rejected()
     {
-        var errors = TimedSwimValidator.Validate(dist: 50, seconds: 32, [new ResistanceItem { Kind = ResistanceKind.Other }], splits: []);
+        var errors = TimedSwimValidator.Validate(dist: 50, seconds: 32, [new ResistanceItem { Kind = ResistanceKind.PowerTower }], splits: []);
 
-        Assert.Contains(errors, e => e.Contains("Other needs note"));
+        Assert.Contains(errors, e => e.Contains("PowerTower needs weight"));
+        Assert.Contains(errors, e => e.Contains("PowerTower needs weightUnit"));
     }
 
     [Fact]
@@ -79,11 +82,8 @@ public class TimedSwimValidatorTests
         [
             new() { Kind = ResistanceKind.Sponges, Count = 2 },
             new() { Kind = ResistanceKind.Parachute, WidthCm = 30, HeightCm = 20 },
-            new() { Kind = ResistanceKind.StretchCord, LengthCm = 300, TensionLevel = 6 },
-            new() { Kind = ResistanceKind.WeightedBelt, WeightKg = 2.5m },
             new() { Kind = ResistanceKind.DragSuit },
-            new() { Kind = ResistanceKind.DragBucket, Note = "small" },
-            new() { Kind = ResistanceKind.Other, Note = "ankle band" },
+            new() { Kind = ResistanceKind.PowerTower, Weight = 12.5m, WeightUnit = WeightUnit.Kg },
         ];
 
         Assert.Empty(TimedSwimValidator.Validate(dist: 25, seconds: 18, gear, splits: []));
@@ -96,25 +96,62 @@ public class TimedSwimValidatorTests
         [
             new ResistanceItem { Kind = ResistanceKind.Sponges },
             new ResistanceItem { Kind = ResistanceKind.Parachute, WidthCm = 30 },
-            new ResistanceItem { Kind = ResistanceKind.Sponges, Count = 2, WeightKg = 1 },
+            new ResistanceItem { Kind = ResistanceKind.DragSuit, Count = 1 },
         ], splits: []);
 
         Assert.Contains(errors, e => e.StartsWith("resistances[0]") && e.Contains("needs count"));
         Assert.Contains(errors, e => e.StartsWith("resistances[1]") && e.Contains("needs heightCm"));
-        Assert.Contains(errors, e => e.StartsWith("resistances[2]") && e.Contains("does not use weightKg"));
+        Assert.Contains(errors, e => e.StartsWith("resistances[2]") && e.Contains("does not use count"));
     }
 
     [Fact]
-    public void Gear_measures_must_be_positive_and_tension_within_range()
+    public void Gear_measures_must_be_positive_storable_and_use_a_known_unit()
     {
         var errors = TimedSwimValidator.Validate(dist: 25, seconds: 18,
         [
             new ResistanceItem { Kind = ResistanceKind.Sponges, Count = 0 },
-            new ResistanceItem { Kind = ResistanceKind.StretchCord, LengthCm = 100, TensionLevel = 11 },
+            new ResistanceItem { Kind = ResistanceKind.Parachute, WidthCm = 1000000, HeightCm = 20.555m },
+            new ResistanceItem { Kind = ResistanceKind.PowerTower, Weight = -1, WeightUnit = (WeightUnit)9 },
         ], splits: []);
 
         Assert.Contains(errors, e => e.Contains("count must be > 0"));
-        Assert.Contains(errors, e => e.Contains("tensionLevel must be between 1 and 10"));
+        Assert.Contains(errors, e => e.Contains("widthCm can be at most"));
+        Assert.Contains(errors, e => e.Contains("heightCm can have at most 2 decimal places"));
+        Assert.Contains(errors, e => e.Contains("weight must be > 0"));
+        Assert.Contains(errors, e => e.Contains("weightUnit must be one of"));
+    }
+
+    [Fact]
+    public void Each_kind_of_gear_can_be_listed_only_once()
+    {
+        var errors = TimedSwimValidator.Validate(dist: 25, seconds: 18,
+            [new ResistanceItem { Kind = ResistanceKind.Sponges, Count = 1 }, new ResistanceItem { Kind = ResistanceKind.Sponges, Count = 2 }], splits: []);
+
+        Assert.Equal("resistances[1]: Sponges is listed more than once", Assert.Single(errors));
+    }
+
+    [Theory]
+    [InlineData(25, WeightUnit.Kg, 25)]
+    [InlineData(25, WeightUnit.Lbs, 11.34)]
+    [InlineData(100, WeightUnit.Lbs, 45.36)]
+    public void A_power_towers_weight_in_kilograms_is_derived_from_the_unit_entered(double weight, WeightUnit unit, double kilograms)
+    {
+        var item = new ResistanceItem { Kind = ResistanceKind.PowerTower, Weight = (decimal)weight, WeightUnit = unit };
+
+        Assert.Equal((decimal)kilograms, item.WeightKg);
+    }
+
+    [Fact]
+    public void Removed_and_calculated_fields_sent_by_a_client_are_ignored()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
+
+        var item = JsonSerializer.Deserialize<ResistanceItem>(
+            """{ "kind": "powerTower", "weight": 25, "weightUnit": "lbs", "weightKg": 999, "note": "old", "lengthCm": 5, "tensionLevel": 3 }""", options)!;
+
+        Assert.Equal(11.34m, item.WeightKg);
+        Assert.Empty(TimedSwimValidator.Validate(dist: 25, seconds: 18, [item], splits: []));
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<ResistanceItem>("""{ "kind": "WeightedBelt" }""", options));
     }
 
     [Fact]
