@@ -17,9 +17,15 @@ public static class CreateTimedSwimsTool
     public const string Description =
         "Saves one or more timed swims (a time for a distance and stroke) to the user's log. Each timed rep is its own entry; all are saved or none. " +
         "For timed results only, not for logging training volume or a workout board. Every swim needs performedOn, course, dist, stroke, mode and seconds. " +
-        "Ask for anything the user has not said or made clear, including the date (never assume today's) and the pool course. " +
+        "The user's message may include a <practice_defaults> block (today's date, pool course, stroke, effort wording, stroke rate unit). " +
+        "Use it only for details the user did not say; what the user says always wins, and the newest block replaces earlier ones. " +
+        "Its Today is the date of a swim with no date said, and what words such as yesterday count from. " +
+        "Ask for anything neither the user nor the block has made clear, including the date (without a block, never assume today's) and the pool course. " +
         "A stroke named without kick or pull is mode swim. seconds is the whole time in seconds (1:02.50 is 62.5). " +
-        "intensity is the percent of maximum effort: use a percent the user gave, or one from get_effort_mappings; otherwise leave it out and never estimate it. " +
+        "intensity is the percent of maximum effort: use a percent the user gave, else the block's Effort entry for their word, else one from get_effort_mappings; " +
+        "otherwise leave it out and never estimate it. " +
+        "strokeRateCyclesPerMinute counts full stroke cycles: if the block says the user gives individual arm strokes, halve the rate for free and back, " +
+        "keep it for fly and breast, and ask for im. " +
         "Leave startType and finish out unless the user said them (they default to dive and hand). " +
         "resistances lists gear used, each kind once: sponges needs count; parachute needs widthCm and heightCm (ask, as saved parachute sizes cannot be read here); " +
         "dragSuit takes nothing else; powerTower needs weight and weightUnit. Swims are not linked to a training session. " +
@@ -72,7 +78,7 @@ public static class CreateTimedSwimsTool
             }
 
             var before = problems.Count;
-            if (swim.PerformedOn is not { } performedOn || performedOn == default) problems.Add($"{path}: performedOn is required - ask the user which date they swam");
+            if (swim.PerformedOn is not { } performedOn || performedOn == default) problems.Add($"{path}: performedOn is required - use Today from practice_defaults if the message has it, otherwise ask the user which date they swam");
             if (swim.Course is not { } course || !Enum.IsDefined(course)) problems.Add($"{path}: course is required and must be one of scy, scm, lcm");
             if (swim.StartType is { } start && !Enum.IsDefined(start)) problems.Add($"{path}: startType must be push or dive");
             if (swim.Finish is { } finish && !Enum.IsDefined(finish)) problems.Add($"{path}: finish must be hand, head or feet");

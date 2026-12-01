@@ -429,6 +429,27 @@ Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, 
 ### Logging through the chat
 The AI can log timed swims with the gated `create_timed_swims` tool: 1 to 50 swims per call, one approval card, all saved or none. They are always standalone (`sessionId` is `null`), and the rules under `POST` apply. When effort is described in words, the AI first reads the caller's wording with the read-only `get_effort_mappings` tool: the effort terms saved from swim-board interviews and the custom effort scale from preferences. It is told to ask, not estimate, when neither gives one percent.
 
+#### Practice defaults
+To save follow-up questions (voice logging, say), the client may append a `<practice_defaults>` block to the `message` text of `POST /api/ai/conversations/messages` or `.../{conversationId}/messages`. There is no separate request field, and the server does not parse or check the block; the AI reads it.
+
+```text
+I did a 25m at submax with 55 stroke rate and 11.2 seconds
+
+<practice_defaults>
+Use these only for details I didn't say. What I say takes priority.
+Today: 2026-12-01
+Pool: scm
+Stroke: free
+Effort: easy=60, submax=90, max=100
+Stroke rate: cycles per minute
+</practice_defaults>
+```
+
+- Every line is optional. `Today` is the user's local date, `Pool` is `scy`, `scm` or `lcm`, and `Stroke rate` is `cycles per minute` or `arm strokes per minute`.
+- The AI is told that what the user says wins, the newest block replaces earlier ones, and its `Effort` list comes before the saved wording. Anything still unknown is asked for.
+- Send it with every new message, since older messages can be summarised. `/resolve` and `/answer` need only the user's own words.
+- The block is stored as part of the message, so it comes back in chat history; hide it when displaying. Put the user's words first, because a new chat's temporary title is cut from the start of the message.
+
 ### `POST /api/timed-swims`
 **Body:**
 ```json
