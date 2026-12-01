@@ -7,7 +7,8 @@ public sealed class SessionsUserDataEraser(SessionsDbContext db) : IUserDataEras
 {
     public async Task EraseAsync(Guid userId, CancellationToken cancellationToken)
     {
-        await db.TimedSwims.Where(t => t.OwnerId == userId).ExecuteDeleteAsync(cancellationToken);
+        // Deleted swims are still the user's data: without IgnoreQueryFilters they would outlive the account.
+        await db.TimedSwims.IgnoreQueryFilters().Where(t => t.OwnerId == userId).ExecuteDeleteAsync(cancellationToken);
         await db.ParachuteSizes.Where(s => s.OwnerId == userId).ExecuteDeleteAsync(cancellationToken);
         await db.Sessions.Where(s => s.OwnerId == userId).ExecuteDeleteAsync(cancellationToken);
         await db.SessionPreferences.Where(p => p.OwnerId == userId).ExecuteDeleteAsync(cancellationToken);

@@ -272,14 +272,14 @@ public class TimedSwimServiceTests
     }
 
     [Fact]
-    public async Task Deleting_removes_the_swim()
+    public async Task Deleting_hides_the_swim_and_keeps_it()
     {
         var (service, repo) = Build();
         var logged = await service.LogAsync(User, Request(), default);
 
         await service.DeleteAsync(User, logged.Id, default);
 
-        Assert.Empty(repo.Swims);
+        Assert.NotNull(Assert.Single(repo.Swims).DeletedAt);
         await Assert.ThrowsAsync<TimedSwimNotFoundException>(() => service.GetAsync(User, logged.Id, default));
     }
 

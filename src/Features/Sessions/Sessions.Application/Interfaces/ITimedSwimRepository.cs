@@ -18,7 +18,14 @@ public interface ITimedSwimRepository
     /// <summary>Swaps a tracked swim's resistances for <paramref name="replacements"/>.</summary>
     void ReplaceResistances(TimedSwim timedSwim, IReadOnlyList<TimedSwimResistance> replacements);
 
-    void Remove(TimedSwim timedSwim);
+    /// <summary>The caller's swims among <paramref name="ids"/>, deleted ones included, tracked and with resistances.</summary>
+    Task<IReadOnlyList<TimedSwim>> FindManyIncludingDeletedAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken);
+
+    /// <summary>The caller's swims saved under <paramref name="sourceKey"/> (see <see cref="TimedSwim.SourceKey"/>), deleted ones included.</summary>
+    Task<IReadOnlyList<TimedSwim>> FindBySourceKeyAsync(Guid userId, string sourceKey, CancellationToken cancellationToken);
+
+    /// <summary>Most recently logged first; when asking for deleted swims, most recently deleted first.</summary>
+    Task<IReadOnlyList<TimedSwim>> ListRecentAsync(Guid userId, RecentTimedSwimsQuery query, CancellationToken cancellationToken);
 
     /// <summary>Fastest first.</summary>
     Task<IReadOnlyList<TimedSwim>> ListAsync(Guid userId, TimedSwimFilter filter, CancellationToken cancellationToken);

@@ -68,5 +68,11 @@ public class TimedSwim
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>When the swim was deleted; null while it is not. A deleted swim is left out of every ordinary read and can be restored.</summary>
+    public DateTimeOffset? DeletedAt { get; set; }
+
+    /// <summary>Where a swim logged by a repeatable request came from, unique per owner, so running that request again adds nothing.</summary>
+    public string? SourceKey { get; set; }
+
     public DistanceUnit Unit => Course == PoolCourse.Scy ? DistanceUnit.Yards : DistanceUnit.Metres;
 }
