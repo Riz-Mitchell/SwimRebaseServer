@@ -352,6 +352,10 @@ namespace Sessions.Infrastructure.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("deleted_at");
+
                     b.Property<decimal>("Dist")
                         .HasPrecision(10, 2)
                         .HasColumnType("numeric(10,2)")
@@ -389,6 +393,11 @@ namespace Sessions.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("session_id");
 
+                    b.Property<string>("SourceKey")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)")
+                        .HasColumnName("source_key");
+
                     b.Property<string>("SplitsJson")
                         .IsRequired()
                         .HasColumnType("text")
@@ -418,6 +427,10 @@ namespace Sessions.Infrastructure.Migrations
 
                     b.HasIndex("OwnerId", "PerformedOn")
                         .HasDatabaseName("ix_timed_swims_owner_id_performed_on");
+
+                    b.HasIndex("OwnerId", "SourceKey")
+                        .IsUnique()
+                        .HasDatabaseName("ix_timed_swims_owner_id_source_key");
 
                     b.HasIndex("OwnerId", "Dist", "Stroke", "PerformedOn")
                         .HasDatabaseName("ix_timed_swims_owner_id_dist_stroke_performed_on");

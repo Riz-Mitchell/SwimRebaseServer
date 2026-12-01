@@ -44,16 +44,21 @@ public sealed class InvalidTimedSwimException(IReadOnlyList<string> problems)
 public sealed class TimedSwimNotFoundException(Guid id) : Exception($"No timed swim with id {id} exists for this user.");
 
 /// <summary>
-/// Logs, edits, deletes and reads timed swims. Independent of <see cref="SessionService"/>'s tree/fact pipeline - a timed swim is a
+/// Logs, edits, deletes, restores and reads timed swims. Independent of <see cref="SessionService"/>'s tree/fact pipeline - a timed swim is a
 /// standalone performance record, not a training-volume one, though it may optionally point at the session it was swum during.
 /// </summary>
 public sealed class TimedSwimService(
     ITimedSwimRepository timedSwims,
     ISessionRepository sessions,
     [FromKeyedServices(SessionsKeys.UnitOfWork)] IUnitOfWork unitOfWork,
-    ILogger<TimedSwimService>? logger = null)
+    ILogger<TimedSwimService>? logger = null,
+    TimeProvider? clock = null)
 {
     private readonly ILogger<TimedSwimService> _logger = logger ?? NullLogger<TimedSwimService>.Instance;
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    /// <summary>The most swims <see cref="ListRecentAsync"/> returns.</summary>
+    public const int MaxRecent = 25;
 
     /// <summary>The most swims <see cref="LogManyAsync"/> saves in one go.</summary>
     public const int MaxPerBatch = 50;
@@ -63,7 +68,7 @@ public sealed class TimedSwimService(
     {
         var (splits, resistances) = Check(userId, request);
         await CheckSessionAsync(userId, request.SessionId, cancellationToken);
-        var timedSwim = Create(userId, request, splits, resistances);
+        var timedSwim = Create(userId, request, splits, resistances, _clock.GetUtcNow());
 
         timedSwims.Add(timedSwim);
         await unitOfWork.SaveChangesAsync(cancellationToken);
@@ -73,9 +78,18 @@ public sealed class TimedSwimService(
     }
 
     /// <summary>Logs several swims together: all are saved, or none when any one is not valid.</summary>
+    /// <param name="sourceKey">Names the request being carried out. Running the same one again returns what it saved the first time.</param>
     /// <exception cref="InvalidTimedSwimException">There are no swims or too many, or one is not valid; each problem names its swim.</exception>
-    public async Task<IReadOnlyList<TimedSwimView>> LogManyAsync(Guid userId, IReadOnlyList<LogTimedSwimRequest> requests, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<TimedSwimView>> LogManyAsync(
+        Guid userId, IReadOnlyList<LogTimedSwimRequest> requests, CancellationToken cancellationToken, string? sourceKey = null)
     {
+        if (sourceKey is not null && await timedSwims.FindBySourceKeyAsync(userId, sourceKey, cancellationToken) is { Count: > 0 } already)
+        {
+            _logger.LogWarning("[{ClassName}] {SourceKey} had already saved {Count} timed swim(s) for user {UserId}; nothing was added",
+                nameof(TimedSwimService), sourceKey, already.Count, userId);
+            return already.Select(TimedSwimView.Of).ToList();
+        }
+
         if (requests.Count is 0 or > MaxPerBatch)
         {
             throw Rejected(userId, [$"send between 1 and {MaxPerBatch} swims"]);
@@ -93,7 +107,13 @@ public sealed class TimedSwimService(
             await CheckSessionAsync(userId, sessionId, cancellationToken);
         }
 
-        var created = checkedSwims.Select(c => Create(userId, c.Request, c.Result.Splits, c.Result.Resistances)).ToList();
+        var now = _clock.GetUtcNow();
+        var created = checkedSwims.Select((c, i) =>
+        {
+            var swim = Create(userId, c.Request, c.Result.Splits, c.Result.Resistances, now.AddTicks(i * TimeSpan.TicksPerMicrosecond));
+            swim.SourceKey = sourceKey is null ? null : $"{sourceKey}:{i}";
+            return swim;
+        }).ToList();
         created.ForEach(timedSwims.Add);
         await unitOfWork.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("[{ClassName}] Logged {Count} timed swim(s) together for user {UserId}", nameof(TimedSwimService), created.Count, userId);
@@ -117,13 +137,109 @@ public sealed class TimedSwimService(
         return TimedSwimView.Of(timedSwim);
     }
 
+    /// <summary>
+    /// Changes only what <paramref name="patch"/> names. The result is validated as a whole, and the swim as it was is returned with it,
+    /// so the change can be undone with another.
+    /// </summary>
+    /// <exception cref="InvalidTimedSwimException">There is nothing to change, or the changed swim would not be valid.</exception>
+    /// <exception cref="TimedSwimNotFoundException">There is no such swim for this user.</exception>
+    public async Task<(TimedSwimView Before, TimedSwimView After)> PatchAsync(Guid userId, Guid id, TimedSwimPatch patch, CancellationToken cancellationToken)
+    {
+        if (patch.IsEmpty)
+        {
+            throw Rejected(userId, ["say what to change"]);
+        }
+
+        if ((patch.ClearIntensity && patch.Intensity is not null) || (patch.ClearStrokeRate && patch.StrokeRateCyclesPerMinute is not null))
+        {
+            throw Rejected(userId, ["a value cannot be both set and cleared"]);
+        }
+
+        var timedSwim = await timedSwims.FindForUpdateAsync(userId, id, cancellationToken) ?? throw NotFound(userId, id);
+        var before = TimedSwimView.Of(timedSwim);
+        var request = new LogTimedSwimRequest(
+            before.SessionId,
+            patch.PerformedOn ?? before.PerformedOn,
+            patch.Course ?? before.Course,
+            patch.Dist ?? before.Dist,
+            patch.Stroke ?? before.Stroke,
+            patch.Mode ?? before.Mode,
+            patch.Seconds ?? before.Seconds,
+            patch.ClearIntensity ? null : patch.Intensity ?? before.Intensity,
+            patch.StartType ?? before.StartType,
+            patch.Finish ?? before.Finish,
+            patch.Resistances ?? [.. before.Resistances],
+            patch.Splits ?? before.Splits.Select(s => new SplitDto(s.DistanceFromStart, s.Seconds, s.StrokeRateCyclesPerMinute)).ToList(),
+            patch.ClearStrokeRate ? null : patch.StrokeRateCyclesPerMinute ?? before.StrokeRateCyclesPerMinute);
+        var (splits, resistances) = Check(userId, request);
+
+        Apply(timedSwim, request, splits);
+        if (patch.Resistances is not null)
+        {
+            timedSwims.ReplaceResistances(timedSwim, [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))]);
+        }
+
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("[{ClassName}] Changed timed swim {TimedSwimId} for user {UserId}", nameof(TimedSwimService), id, userId);
+        return (before, TimedSwimView.Of(timedSwim));
+    }
+
+    /// <summary>The swim is kept, marked deleted, so it can be restored.</summary>
     /// <exception cref="TimedSwimNotFoundException">There is no such swim for this user.</exception>
     public async Task DeleteAsync(Guid userId, Guid id, CancellationToken cancellationToken)
     {
         var timedSwim = await timedSwims.FindForUpdateAsync(userId, id, cancellationToken) ?? throw NotFound(userId, id);
-        timedSwims.Remove(timedSwim);
+        timedSwim.DeletedAt = _clock.GetUtcNow();
         await unitOfWork.SaveChangesAsync(cancellationToken);
         _logger.LogInformation("[{ClassName}] Deleted timed swim {TimedSwimId} for user {UserId}", nameof(TimedSwimService), id, userId);
+    }
+
+    /// <summary>Deletes several swims together. One already deleted stays as it is, so repeating the call is safe.</summary>
+    /// <returns>The swims this call deleted.</returns>
+    /// <exception cref="TimedSwimNotFoundException">One is not this user's swim; nothing is changed.</exception>
+    public Task<IReadOnlyList<TimedSwimView>> DeleteManyAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
+        SetDeletedAsync(userId, ids, delete: true, cancellationToken);
+
+    /// <summary>Brings deleted swims back. One that is not deleted stays as it is.</summary>
+    /// <returns>The swims this call restored.</returns>
+    /// <exception cref="TimedSwimNotFoundException">One is not this user's swim; nothing is changed.</exception>
+    public Task<IReadOnlyList<TimedSwimView>> RestoreManyAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
+        SetDeletedAsync(userId, ids, delete: false, cancellationToken);
+
+    /// <summary>The caller's swims among <paramref name="ids"/>, deleted ones included, in the order asked for; unknown ids are left out.</summary>
+    public async Task<IReadOnlyList<TimedSwimView>> FindManyIncludingDeletedAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken)
+    {
+        var found = await timedSwims.FindManyIncludingDeletedAsync(userId, ids, cancellationToken);
+        return ids.Distinct().Select(id => found.FirstOrDefault(t => t.Id == id)).OfType<TimedSwim>().Select(TimedSwimView.Of).ToList();
+    }
+
+    /// <summary>The caller's latest swims, at most <see cref="MaxRecent"/>.</summary>
+    public async Task<IReadOnlyList<TimedSwimView>> ListRecentAsync(Guid userId, RecentTimedSwimsQuery query, CancellationToken cancellationToken)
+    {
+        var found = await timedSwims.ListRecentAsync(userId, query with { Limit = Math.Clamp(query.Limit, 1, MaxRecent) }, cancellationToken);
+        return found.Select(TimedSwimView.Of).ToList();
+    }
+
+    private async Task<IReadOnlyList<TimedSwimView>> SetDeletedAsync(Guid userId, IReadOnlyList<Guid> ids, bool delete, CancellationToken cancellationToken)
+    {
+        var wanted = ids.Distinct().ToList();
+        if (wanted.Count is 0 or > MaxPerBatch)
+        {
+            throw Rejected(userId, [$"send between 1 and {MaxPerBatch} swim ids"]);
+        }
+
+        var found = await timedSwims.FindManyIncludingDeletedAsync(userId, wanted, cancellationToken);
+        if (wanted.FirstOrDefault(id => found.All(t => t.Id != id)) is var missing && missing != Guid.Empty)
+        {
+            throw NotFound(userId, missing);
+        }
+
+        var changed = found.Where(t => (t.DeletedAt is null) == delete).ToList();
+        var now = _clock.GetUtcNow();
+        changed.ForEach(t => t.DeletedAt = delete ? now : null);
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("[{ClassName}] {Action} {Count} timed swim(s) for user {UserId}", nameof(TimedSwimService), delete ? "Deleted" : "Restored", changed.Count, userId);
+        return changed.Select(TimedSwimView.Of).ToList();
     }
 
     /// <summary>
@@ -165,9 +281,9 @@ public sealed class TimedSwimService(
         return new InvalidTimedSwimException(problems);
     }
 
-    private static TimedSwim Create(Guid userId, LogTimedSwimRequest request, List<Split> splits, List<ResistanceItem> resistances)
+    private static TimedSwim Create(Guid userId, LogTimedSwimRequest request, List<Split> splits, List<ResistanceItem> resistances, DateTimeOffset createdAt)
     {
-        var timedSwim = new TimedSwim { Id = Guid.NewGuid(), OwnerId = userId, CreatedAt = DateTimeOffset.UtcNow };
+        var timedSwim = new TimedSwim { Id = Guid.NewGuid(), OwnerId = userId, CreatedAt = createdAt };
         Apply(timedSwim, request, splits);
         timedSwim.Resistances = [.. resistances.Select(r => TimedSwimResistance.From(timedSwim.Id, r))];
         return timedSwim;
@@ -202,6 +318,10 @@ public sealed class TimedSwimService(
         var found = await timedSwims.FindAsync(userId, id, cancellationToken) ?? throw NotFound(userId, id);
         return TimedSwimView.Of(found);
     }
+
+    /// <summary>Like <see cref="GetAsync"/>, for a caller to whom a missing swim is an ordinary answer.</summary>
+    public async Task<TimedSwimView?> FindOrDefaultAsync(Guid userId, Guid id, CancellationToken cancellationToken) =>
+        await timedSwims.FindAsync(userId, id, cancellationToken) is { } found ? TimedSwimView.Of(found) : null;
 
     public async Task<IReadOnlyList<TimedSwimView>> ListAsync(Guid userId, TimedSwimFilter filter, CancellationToken cancellationToken)
     {

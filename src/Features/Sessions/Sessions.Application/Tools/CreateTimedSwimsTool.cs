@@ -29,7 +29,8 @@ public static class CreateTimedSwimsTool
         "Leave startType and finish out unless the user said them (they default to dive and hand). " +
         "resistances lists gear used, each kind once: sponges needs count; parachute needs widthCm and heightCm (ask, as saved parachute sizes cannot be read here); " +
         "dragSuit takes nothing else; powerTower needs weight and weightUnit. Swims are not linked to a training session. " +
-        "The user approves the swims before they are saved.";
+        "Depending on the chat's mode the swims are saved at once or after the user approves them. Once the result confirms they are saved, say back what " +
+        "was saved in one short sentence, so a mistake can be noticed. To correct a swim that is already saved use update_timed_swim: never log it again.";
 
     public const string Schema = """
         {"type":"object","properties":{"swims":{"type":"array","minItems":1,"maxItems":50,"items":{"type":"object","properties":{
@@ -100,33 +101,49 @@ public static class CreateTimedSwimsTool
         var text = new StringBuilder();
         for (var i = 0; i < swims.Count; i++)
         {
-            var s = swims[i];
-            var unit = s.Course == PoolCourse.Scy ? "yd" : "m";
-            List<string> parts =
-            [
-                s.PerformedOn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                s.Course.ToString().ToUpperInvariant(),
-                string.Create(CultureInfo.InvariantCulture, $"{s.Dist}{unit} {s.Stroke} {s.Mode}"),
-                string.Create(CultureInfo.InvariantCulture, $"{s.Seconds} s"),
-                s.Intensity is { } intensity ? $"intensity {intensity}%" : "no intensity",
-                $"{s.StartType ?? TimedSwim.DefaultStartType} start, {s.Finish ?? TimedSwim.DefaultFinish} finish",
-            ];
-            parts.AddRange((s.Resistances ?? []).Select(Describe));
-            if (s.StrokeRateCyclesPerMinute is { } rate) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{rate} cycles/min"));
-            parts.AddRange((s.Splits ?? []).Select(split => string.Create(CultureInfo.InvariantCulture,
-                $"split {split.DistanceFromStart}{unit} at {split.Seconds} s{(split.StrokeRateCyclesPerMinute is { } r ? $" ({r} cycles/min)" : "")}")));
-
-            text.Append(i + 1).Append(". ").AppendJoin(" | ", parts).Append('\n');
+            text.Append(i + 1).Append(". ").Append(Line(swims[i])).Append('\n');
         }
 
         return text.ToString().TrimEnd();
     }
 
+    /// <summary>One swim as a person reads it on an approval card.</summary>
+    internal static string Line(LogTimedSwimRequest s)
+    {
+        var unit = s.Course == PoolCourse.Scy ? "yd" : "m";
+        List<string> parts =
+        [
+            s.PerformedOn.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            s.Course.ToString().ToUpperInvariant(),
+            string.Create(CultureInfo.InvariantCulture, $"{s.Dist}{unit} {s.Stroke} {s.Mode}"),
+            string.Create(CultureInfo.InvariantCulture, $"{s.Seconds} s"),
+            s.Intensity is { } intensity ? $"intensity {intensity}%" : "no intensity",
+            $"{s.StartType ?? TimedSwim.DefaultStartType} start, {s.Finish ?? TimedSwim.DefaultFinish} finish",
+        ];
+        parts.AddRange((s.Resistances ?? []).Select(Describe));
+        if (s.StrokeRateCyclesPerMinute is { } rate) parts.Add(string.Create(CultureInfo.InvariantCulture, $"{rate} cycles/min"));
+        parts.AddRange((s.Splits ?? []).Select(split => string.Create(CultureInfo.InvariantCulture,
+            $"split {split.DistanceFromStart}{unit} at {split.Seconds} s{(split.StrokeRateCyclesPerMinute is { } r ? $" ({r} cycles/min)" : "")}")));
+
+        return string.Join(" | ", parts);
+    }
+
+    internal static string Line(TimedSwimView v) => Line(new LogTimedSwimRequest(
+        v.SessionId, v.PerformedOn, v.Course, v.Dist, v.Stroke, v.Mode, v.Seconds, v.Intensity, v.StartType, v.Finish, [.. v.Resistances],
+        v.Splits.Select(s => new SplitDto(s.DistanceFromStart, s.Seconds, s.StrokeRateCyclesPerMinute)).ToList(), v.StrokeRateCyclesPerMinute));
+
     public static string Format(IReadOnlyList<TimedSwimView> saved) => SessionJson.Serialize(new
     {
         saved = saved.Count,
-        swims = saved.Select(v => new { v.Id, v.PerformedOn, v.Course, v.Dist, v.Stroke, v.Mode, v.Seconds, v.Intensity, v.StartType, v.Finish }).ToList(),
+        swims = saved.Select(Summary).ToList(),
     });
+
+    /// <summary>A swim as the model is told about it: everything it would need to describe it, change it or put it back.</summary>
+    internal static object Summary(TimedSwimView v) => new
+    {
+        v.Id, v.PerformedOn, v.Course, v.Dist, v.Stroke, v.Mode, v.Seconds, v.Intensity, v.StartType, v.Finish,
+        v.StrokeRateCyclesPerMinute, v.Resistances, v.Splits, LoggedAt = v.CreatedAt,
+    };
 
     /// <summary>A short name for one saved swim, e.g. "25m Fly - 11.84 s".</summary>
     public static string Label(TimedSwimView v) =>

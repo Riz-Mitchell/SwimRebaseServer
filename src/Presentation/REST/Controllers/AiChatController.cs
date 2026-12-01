@@ -42,7 +42,8 @@ public sealed class AiChatController(
     [HttpPost("conversations/{conversationId:guid}/messages")]
     public Task SendMessage(Guid? conversationId, [FromBody] SendMessageRequest request, CancellationToken cancellationToken) =>
         StreamEventsAsync(
-            orchestrator.SendUserMessageAsync(currentUser.UserId, conversationId, request.Message, request.ImageIds, cancellationToken),
+            orchestrator.SendUserMessageAsync(
+                currentUser.UserId, conversationId, request.Message, request.ImageIds, cancellationToken, request.AutoSave, request.ClientMessageId),
             nameof(SendMessage),
             cancellationToken);
 
@@ -273,7 +274,9 @@ public sealed class AiChatController(
     }
 }
 
-public sealed record SendMessageRequest(string Message, IReadOnlyList<Guid>? ImageIds = null);
+/// <param name="AutoSave">Lets some writes happen without approval, for hands-free use; see <c>IAutoSaveTool</c>.</param>
+/// <param name="ClientMessageId">The client's own id for this message. Sending it again runs nothing.</param>
+public sealed record SendMessageRequest(string Message, IReadOnlyList<Guid>? ImageIds = null, bool AutoSave = false, Guid? ClientMessageId = null);
 
 public sealed record ResolveToolRequestBody(bool Approve, string? DenialReason);
 

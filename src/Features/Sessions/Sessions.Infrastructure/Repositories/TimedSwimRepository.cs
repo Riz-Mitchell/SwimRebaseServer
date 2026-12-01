@@ -26,7 +26,34 @@ public sealed class TimedSwimRepository(SessionsDbContext db) : ITimedSwimReposi
         timedSwim.Resistances = [.. replacements];
     }
 
-    public void Remove(TimedSwim timedSwim) => db.TimedSwims.Remove(timedSwim);
+    public async Task<IReadOnlyList<TimedSwim>> FindManyIncludingDeletedAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
+        await db.TimedSwims.IgnoreQueryFilters().Include(t => t.Resistances)
+            .Where(t => t.OwnerId == userId && ids.Contains(t.Id)).ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<TimedSwim>> FindBySourceKeyAsync(Guid userId, string sourceKey, CancellationToken cancellationToken)
+    {
+        var prefix = $"{sourceKey}:";
+        return await db.TimedSwims.IgnoreQueryFilters().AsNoTracking().Include(t => t.Resistances)
+            .Where(t => t.OwnerId == userId && t.SourceKey != null && t.SourceKey.StartsWith(prefix))
+            .OrderBy(t => t.CreatedAt)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<TimedSwim>> ListRecentAsync(Guid userId, RecentTimedSwimsQuery query, CancellationToken cancellationToken)
+    {
+        var swims = query.Deleted
+            ? db.TimedSwims.IgnoreQueryFilters().Where(t => t.DeletedAt != null)
+            : db.TimedSwims.AsQueryable();
+        swims = swims.AsNoTracking().Include(t => t.Resistances).Where(t => t.OwnerId == userId);
+
+        if (query.From is { } from) swims = swims.Where(t => t.PerformedOn >= from);
+        if (query.To is { } to) swims = swims.Where(t => t.PerformedOn <= to);
+        if (query.Dist is { } dist) swims = swims.Where(t => t.Dist == dist);
+        if (query.Stroke is { } stroke) swims = swims.Where(t => t.Stroke == stroke);
+
+        var ordered = query.Deleted ? swims.OrderByDescending(t => t.DeletedAt) : swims.OrderByDescending(t => t.CreatedAt);
+        return await ordered.Take(query.Limit).ToListAsync(cancellationToken);
+    }
 
     public async Task<IReadOnlyList<TimedSwim>> ListAsync(Guid userId, TimedSwimFilter filter, CancellationToken cancellationToken)
     {

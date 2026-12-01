@@ -39,11 +39,22 @@ public sealed class ChatOrchestrator(
         Guid? conversationId,
         string userMessage,
         IReadOnlyList<Guid>? imageIds,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        bool autoSave = false,
+        Guid? clientMessageId = null)
     {
         // The one point of contact: every other Ai entity FKs to AiUser, so it must exist before
         // GetOrCreateConversationAsync (or anything downstream) can insert a row that references it.
         await aiUserProvisioning.EnsureExistsAsync(userId, cancellationToken);
+
+        // Before anything is created, so resending a chat's first message does not start a second chat.
+        var messageKey = clientMessageId == Guid.Empty ? null : clientMessageId;
+        if (messageKey is { } key && await conversations.FindClientMessageAsync(userId, key, cancellationToken) is { } seen)
+        {
+            _logger.LogWarning("[{ClassName}] User {UserId} sent client message {ClientMessageId} again; not running it twice", nameof(ChatOrchestrator), userId, key);
+            yield return new AiChatDuplicateMessage(seen.ConversationId);
+            yield break;
+        }
 
         var (conversation, created) = await GetOrCreateConversationAsync(userId, conversationId, userMessage, cancellationToken);
         var firstTitle = conversation.Title;
@@ -76,6 +87,12 @@ public sealed class ChatOrchestrator(
             yield break;
         }
 
+        if (!await CloseInterruptedTurnAsync(conversation.Id, cancellationToken))
+        {
+            yield return new AiChatError("The last reply is still finishing - try again in a moment.");
+            yield break;
+        }
+
         List<ImageContentBlock>? imageBlocks = null;
         if (imageIds is { Count: > 0 })
         {
@@ -98,7 +115,36 @@ public sealed class ChatOrchestrator(
         var sequenceNumber = await conversations.GetNextSequenceNumberAsync(conversation.Id, cancellationToken);
         conversations.AddMessage(ConversationMessageFactory.CreateUserMessage(conversation.Id, sequenceNumber, userMessage, imageBlocks));
         conversation.LastMessageAt = DateTimeOffset.UtcNow;
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        conversation.AutoSave = autoSave;
+        if (messageKey is { } newKey)
+        {
+            conversations.AddClientMessage(new AiClientMessage
+            {
+                UserId = userId, ClientMessageId = newKey, ConversationId = conversation.Id, CreatedAt = DateTimeOffset.UtcNow,
+            });
+        }
+
+        AiClientMessage? savedFirst = null;
+        try
+        {
+            await unitOfWork.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (messageKey is not null && ex is not OperationCanceledException)
+        {
+            // Two copies at once: the key lets only one be saved. Anything else that failed the save is a real error.
+            savedFirst = await conversations.FindClientMessageAsync(userId, messageKey.Value, cancellationToken);
+            if (savedFirst is null)
+            {
+                throw;
+            }
+        }
+
+        if (savedFirst is not null)
+        {
+            yield return new AiChatDuplicateMessage(savedFirst.ConversationId);
+            yield break;
+        }
+
         await eventTracker.TrackAsync(userId, EventTypes.AiMessageSent, null, cancellationToken);
         _logger.LogInformation("[{ClassName}] Stored message {SequenceNumber} in conversation {ConversationId}; starting the turn", nameof(ChatOrchestrator), sequenceNumber, conversation.Id);
 
@@ -128,6 +174,50 @@ public sealed class ChatOrchestrator(
         {
             yield return late;
         }
+    }
+
+    /// <summary>How long a turn with no results is given to finish before it counts as interrupted.</summary>
+    public static readonly TimeSpan InterruptedTurnGrace = TimeSpan.FromSeconds(30);
+
+    public const string InterruptedToolResult =
+        "This call was interrupted, so it may or may not have taken effect. Check what is saved before trying it again.";
+
+    /// <summary>
+    /// A turn cut off between a tool call and its result (a crash, a dropped connection) leaves history the model API rejects for good. With
+    /// nothing waiting on the user, such calls are given a result saying so. False while the turn is too recent to tell from one still running.
+    /// </summary>
+    private async Task<bool> CloseInterruptedTurnAsync(Guid conversationId, CancellationToken cancellationToken)
+    {
+        var live = await conversations.GetLiveContextMessagesAsync(conversationId, cancellationToken);
+        if (live.Count == 0 || live[^1] is not { Role: MessageRole.Assistant } last)
+        {
+            return true;
+        }
+
+        var calls = ChatContentJson.Deserialize(last.RawContentJson).OfType<ToolUseContentBlock>().ToList();
+        if (calls.Count == 0)
+        {
+            return true;
+        }
+
+        if (DateTimeOffset.UtcNow - last.CreatedAt < InterruptedTurnGrace)
+        {
+            _logger.LogWarning("[{ClassName}] Conversation {ConversationId} has a turn still running; not accepting a message yet", nameof(ChatOrchestrator), conversationId);
+            return false;
+        }
+
+        var results = calls.Select(call =>
+        {
+            var tool = toolRegistry.Find(call.ToolName);
+            return new ToolResultSummary(call.Id, call.ToolName, tool?.DisplayName ?? call.ToolName, tool?.Effect ?? ToolEffect.Neutral,
+                Success: false, AffectedCount: 0, InterruptedToolResult);
+        }).ToList();
+        var sequence = await conversations.GetNextSequenceNumberAsync(conversationId, cancellationToken);
+        conversations.AddMessage(ConversationMessageFactory.CreateToolResultMessage(conversationId, sequence, results));
+        await unitOfWork.SaveChangesAsync(cancellationToken);
+        _logger.LogWarning("[{ClassName}] Closed an interrupted turn in conversation {ConversationId} ({Calls} call(s) had no result)",
+            nameof(ChatOrchestrator), conversationId, calls.Count);
+        return true;
     }
 
     private Task<TitleResult> StartTitle(string userMessage, bool hasImages, CancellationToken cancellationToken)

@@ -22,6 +22,30 @@ namespace Ai.Infrastructure.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Ai.Domain.Models.AiClientMessage", b =>
+                {
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("ClientMessageId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_message_id");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("conversation_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.HasKey("UserId", "ClientMessageId")
+                        .HasName("pk_ai_client_messages");
+
+                    b.ToTable("ai_client_messages", (string)null);
+                });
+
             modelBuilder.Entity("Ai.Domain.Models.AiUser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -52,6 +76,10 @@ namespace Ai.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("ArchivedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("archived_at");
+
+                    b.Property<bool>("AutoSave")
+                        .HasColumnType("boolean")
+                        .HasColumnName("auto_save");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
@@ -371,6 +399,16 @@ namespace Ai.Infrastructure.Migrations
                         .HasDatabaseName("ix_uploaded_images_user_id_id");
 
                     b.ToTable("uploaded_images", (string)null);
+                });
+
+            modelBuilder.Entity("Ai.Domain.Models.AiClientMessage", b =>
+                {
+                    b.HasOne("Ai.Domain.Models.AiUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_ai_client_messages_ai_users_user_id");
                 });
 
             modelBuilder.Entity("Ai.Domain.Models.Conversation", b =>

@@ -143,20 +143,37 @@ internal sealed class InMemoryTimedSwimRepository : ITimedSwimRepository
 
     public void Add(TimedSwim timedSwim) => Swims.Add(timedSwim);
 
+    /// <summary>The swims an ordinary read sees: the real context's query filter hides deleted ones.</summary>
+    private IEnumerable<TimedSwim> Live => Swims.Where(t => t.DeletedAt is null);
+
     public Task<TimedSwim?> FindAsync(Guid userId, Guid id, CancellationToken cancellationToken) =>
-        Task.FromResult(Swims.FirstOrDefault(t => t.Id == id && t.OwnerId == userId));
+        Task.FromResult(Live.FirstOrDefault(t => t.Id == id && t.OwnerId == userId));
+
+    public Task<IReadOnlyList<TimedSwim>> FindManyIncludingDeletedAsync(Guid userId, IReadOnlyList<Guid> ids, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<TimedSwim>>(Swims.Where(t => t.OwnerId == userId && ids.Contains(t.Id)).ToList());
+
+    public Task<IReadOnlyList<TimedSwim>> FindBySourceKeyAsync(Guid userId, string sourceKey, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<TimedSwim>>(Swims
+            .Where(t => t.OwnerId == userId && t.SourceKey is not null && t.SourceKey.StartsWith($"{sourceKey}:", StringComparison.Ordinal))
+            .OrderBy(t => t.CreatedAt).ToList());
+
+    public Task<IReadOnlyList<TimedSwim>> ListRecentAsync(Guid userId, RecentTimedSwimsQuery query, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<TimedSwim>>(Swims
+            .Where(t => t.OwnerId == userId && (t.DeletedAt is not null) == query.Deleted)
+            .Where(t => (query.From is null || t.PerformedOn >= query.From) && (query.To is null || t.PerformedOn <= query.To))
+            .Where(t => (query.Dist is null || t.Dist == query.Dist) && (query.Stroke is null || t.Stroke == query.Stroke))
+            .OrderByDescending(t => query.Deleted ? t.DeletedAt!.Value : t.CreatedAt)
+            .Take(query.Limit).ToList());
 
     public Task<TimedSwim?> FindForUpdateAsync(Guid userId, Guid id, CancellationToken cancellationToken) => FindAsync(userId, id, cancellationToken);
 
     public void ReplaceResistances(TimedSwim timedSwim, IReadOnlyList<TimedSwimResistance> replacements) => timedSwim.Resistances = [.. replacements];
 
-    public void Remove(TimedSwim timedSwim) => Swims.Remove(timedSwim);
-
     public Task<IReadOnlyList<TimedSwim>> ListAsync(Guid userId, TimedSwimFilter filter, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<TimedSwim>>(Swims.Where(t => t.OwnerId == userId).OrderBy(t => t.Seconds).ToList());
+        Task.FromResult<IReadOnlyList<TimedSwim>>(Live.Where(t => t.OwnerId == userId).OrderBy(t => t.Seconds).ToList());
 
     public Task<IReadOnlyList<TimedSwimFact>> GetFactsAsync(Guid userId, TimedSwimMetricsQuery query, CancellationToken cancellationToken) =>
-        Task.FromResult<IReadOnlyList<TimedSwimFact>>(Swims.Where(t => t.OwnerId == userId)
+        Task.FromResult<IReadOnlyList<TimedSwimFact>>(Live.Where(t => t.OwnerId == userId)
             .Select(t => new TimedSwimFact(t.PerformedOn, t.Course, t.Dist, t.Stroke, t.Mode, t.Seconds, t.Intensity, t.StartType, t.Finish, t.Resistances.Select(r => r.Kind).ToList()))
             .ToList());
 }

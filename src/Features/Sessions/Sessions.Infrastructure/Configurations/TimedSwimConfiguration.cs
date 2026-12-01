@@ -23,6 +23,10 @@ public sealed class TimedSwimConfiguration : IEntityTypeConfiguration<TimedSwim>
         // Plain text, not jsonb: splits are read as a whole with the swim, never queried at the SQL level.
         builder.Property(t => t.SplitsJson).HasColumnType("text").IsRequired();
         builder.Property(t => t.CreatedAt).IsRequired();
+        builder.Property(t => t.SourceKey).HasMaxLength(300);
+
+        // Deleting a swim only marks it. Anything that must also see deleted rows (restore, account erasure) says so with IgnoreQueryFilters.
+        builder.HasQueryFilter(t => t.DeletedAt == null);
 
         // Detaching, not cascading: deleting the session a timed swim was logged during shouldn't destroy the swim's own record.
         builder.HasOne<Session>().WithMany().HasForeignKey(t => t.SessionId).OnDelete(DeleteBehavior.SetNull);
@@ -32,5 +36,6 @@ public sealed class TimedSwimConfiguration : IEntityTypeConfiguration<TimedSwim>
         builder.HasIndex(t => new { t.OwnerId, t.PerformedOn });
         builder.HasIndex(t => new { t.OwnerId, t.Dist, t.Stroke, t.PerformedOn });
         builder.HasIndex(t => t.SessionId);
+        builder.HasIndex(t => new { t.OwnerId, t.SourceKey }).IsUnique();
     }
 }

@@ -7,6 +7,8 @@ public sealed class AiDbContext(DbContextOptions<AiDbContext> options) : DbConte
 {
     public DbSet<AiUser> AiUsers => Set<AiUser>();
 
+    public DbSet<AiClientMessage> ClientMessages => Set<AiClientMessage>();
+
     public DbSet<Conversation> Conversations => Set<Conversation>();
 
     public DbSet<ConversationMessage> ConversationMessages => Set<ConversationMessage>();

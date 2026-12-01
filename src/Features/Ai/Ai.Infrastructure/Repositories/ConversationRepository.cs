@@ -41,6 +41,12 @@ public sealed class ConversationRepository(AiDbContext db) : IConversationReposi
 
     public void Add(Conversation conversation) => db.Conversations.Add(conversation);
 
+    // Untracked, so it asks the database: after losing a race to save the same id, the context still holds this request's own copy.
+    public async Task<AiClientMessage?> FindClientMessageAsync(Guid userId, Guid clientMessageId, CancellationToken cancellationToken) =>
+        await db.ClientMessages.AsNoTracking().FirstOrDefaultAsync(m => m.UserId == userId && m.ClientMessageId == clientMessageId, cancellationToken);
+
+    public void AddClientMessage(AiClientMessage clientMessage) => db.ClientMessages.Add(clientMessage);
+
     public async Task<IReadOnlyList<Guid>> GetConversationTreeIdsAsync(Guid conversationId, CancellationToken cancellationToken)
     {
         var allConversationIds = new HashSet<Guid> { conversationId };

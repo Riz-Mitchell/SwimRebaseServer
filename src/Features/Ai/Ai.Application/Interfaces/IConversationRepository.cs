@@ -27,6 +27,11 @@ public interface IConversationRepository
 
     void Add(Conversation conversation);
 
+    /// <summary>The message the user already sent under this id, if any.</summary>
+    Task<AiClientMessage?> FindClientMessageAsync(Guid userId, Guid clientMessageId, CancellationToken cancellationToken);
+
+    void AddClientMessage(AiClientMessage clientMessage);
+
     /// <summary>Messages not yet folded into a summary, in order - what actually gets sent to the model.</summary>
     Task<IReadOnlyList<ConversationMessage>> GetLiveContextMessagesAsync(Guid conversationId, CancellationToken cancellationToken);
 
