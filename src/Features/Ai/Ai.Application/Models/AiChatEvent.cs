@@ -23,6 +23,7 @@ namespace Ai.Application.Models;
 [JsonDerivedType(typeof(AiChatUsage), "usage")]
 [JsonDerivedType(typeof(AiChatCompleted), "completed")]
 [JsonDerivedType(typeof(AiChatError), "error")]
+[JsonDerivedType(typeof(AiChatDuplicateMessage), "duplicate_message")]
 public abstract record AiChatEvent;
 
 public sealed record AiChatTextDelta(string Text) : AiChatEvent;
@@ -65,6 +66,9 @@ public sealed record AiChatTitleUpdated(Guid ConversationId, string Title) : AiC
 public sealed record AiChatCompleted(Guid ConversationId, Guid AssistantMessageId) : AiChatEvent;
 
 public sealed record AiChatError(string Message) : AiChatEvent;
+
+/// <summary>A message with this <c>clientMessageId</c> was already received, so nothing was run. Read that conversation to see what it did.</summary>
+public sealed record AiChatDuplicateMessage(Guid ConversationId) : AiChatEvent;
 
 public enum AskedQuestionKind
 {

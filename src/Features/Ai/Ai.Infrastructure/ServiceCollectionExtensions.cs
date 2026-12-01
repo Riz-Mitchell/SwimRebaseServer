@@ -60,6 +60,10 @@ public static class ServiceCollectionExtensions
         services.AddAiTool<AddCustomMetricTool>();
         services.AddAiTool<GetEffortMappingsAiTool>();
         services.AddAiTool<CreateTimedSwimsAiTool>();
+        services.AddAiTool<FindTimedSwimsAiTool>();
+        services.AddAiTool<UpdateTimedSwimAiTool>();
+        services.AddAiTool<DeleteTimedSwimsAiTool>();
+        services.AddAiTool<RestoreTimedSwimsAiTool>();
         services.AddScoped<ISubAgent, SwimBoardInterviewAgent>();
         services.AddScoped<IConversationDriver, SwimBoardConversionDriver>();
         services.AddScoped<IAiChatClient, AnthropicChatClient>();

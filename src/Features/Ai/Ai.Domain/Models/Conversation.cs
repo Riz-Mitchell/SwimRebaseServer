@@ -21,6 +21,12 @@ public class Conversation
 
     public bool IsArchived { get; set; }
 
+    /// <summary>
+    /// Whether the latest message asked for auto-save (see <c>IAutoSaveTool</c>). Kept here so a reply resumed after an answer or an
+    /// approval behaves as it began.
+    /// </summary>
+    public bool AutoSave { get; set; }
+
     public DateTimeOffset? ArchivedAt { get; set; }
 
     public AiUser? AiUser { get; set; }

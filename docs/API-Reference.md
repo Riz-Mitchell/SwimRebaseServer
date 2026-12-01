@@ -1,6 +1,6 @@
 # SwimRebase REST API Reference
 
-_Last updated: 22/10/2026_
+_Last updated: 01/12/2026_
 
 Base URL: `https://aueast-swimrebase-pro-app.azurewebsites.net` (PRO) / `https://aueast-swimrebase-tst-app.azurewebsites.net` (TST)
 
@@ -15,9 +15,11 @@ Start a new conversation with a message.
 
 **Body:**
 ```json
-{ "message": "string", "imageIds": ["guid"] }
+{ "message": "string", "imageIds": ["guid"], "autoSave": false, "clientMessageId": "guid" }
 ```
 `imageIds` is optional - see [Image uploads](#image-uploads) below. Each id must be an image you've already uploaded and confirmed for your own account, or the send is rejected.
+
+`autoSave` (optional, default `false`) and `clientMessageId` (optional) are for hands-free use: see [Auto-save](#auto-save) and [Resent messages](#resent-messages).
 
 **Response:** `text/event-stream` (SSE) — see [Streaming response shape](#streaming-response-shape) below.
 
@@ -30,13 +32,32 @@ Continue an existing conversation.
 
 **Body:**
 ```json
-{ "message": "string", "imageIds": ["guid"] }
+{ "message": "string", "imageIds": ["guid"], "autoSave": false, "clientMessageId": "guid" }
 ```
-`imageIds` optional, same as above.
+`imageIds`, `autoSave` and `clientMessageId` are optional, same as above.
 
 **Response:** `text/event-stream` (SSE).
 
 ---
+
+### Auto-save
+With `"autoSave": true`, some timed swim writes run **without** a `permission_required` card. With it `false` or left out, every write asks first. The latest message's value applies, including to a reply resumed later by `/resolve` or `/answer`, so send it on every message that should auto-save. The server enforces these limits, per reply (the limits start again when a reply resumes after `/resolve` or `/answer`):
+
+| Tool | Runs without approval when | Otherwise |
+|---|---|---|
+| `create_timed_swims` | the reply has logged no more than 10 swims in all, this call included | approval |
+| `update_timed_swim` | it is the reply's first edit, of a swim logged in the last 12 hours | approval |
+| `delete_timed_swims` | it is the reply's first delete, of at most 10 swims | approval |
+| `restore_timed_swims` | it is the reply's first restore, of at most 10 swims | approval |
+
+A call that fails does not count towards a limit, and a call that cannot change anything (unreadable input) fails straight away without a card. `find_timed_swims` only reads, so it never asks. Every other tool, including `save_session`, asks as before.
+
+An auto-saved call streams `tool_started` and `tool_completed` **together, after it has finished and its result is stored**, so a dropped connection cannot leave it half recorded. `tool_completed` with `success: true` and its `resources` is the confirmation that something changed.
+
+### Resent messages
+Give each new message its own `clientMessageId` (a GUID) and reuse it only when sending that same message again, for example after a lost connection. If the server already has it, nothing is run and the stream is a single `duplicate_message` event with the `conversationId` - including for a chat's first message, so no second chat is started. A duplicate does **not** mean the reply succeeded: read the conversation's messages and `/tool-requests/pending` to see what happened. If nothing happened and you want to try again, send it with a new id.
+
+If a reply was cut off between a tool call and its result, a later message first records that call as interrupted (it may or may not have taken effect) so the chat can continue. For the first 30 seconds the message is refused with an `error` event instead, in case the reply is still running.
 
 ### Image uploads
 
@@ -217,7 +238,7 @@ List still-open tool requests (`PendingApproval`, or `InProgress` for a running 
   { "id": "guid", "conversationId": "guid", "status": "PendingApproval|InProgress", "assistantMessageId": "guid", "toolName": "string", "inputJson": "string", "preview": "string|null", "createdAt": "datetime" }
 ]
 ```
-`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance; `create_timed_swims`: one line per swim); `null` otherwise.
+`preview` is a readable rendering of what approving would do, for tools that can show one (`save_session`: the drafted session's outline and total distance; `create_timed_swims`: one line per swim; `update_timed_swim`: the swim and the changes; `delete_timed_swims` and `restore_timed_swims`: the swims affected); `null` otherwise.
 `toolName` is `"ask_user_question"` for a pending question (parse `question`/`options` out of `inputJson`) - resolve those via `POST /api/ai/tool-requests/{toolExecutionRequestId}/answer`. A sub-agent's question has a different `toolName` (e.g. `"ask"` for the swim-board questionnaire - parse `questions[]` out of `inputJson`; each has `id`, `q`, `kind` (`detail`, `fork` or `field`), `opts`, and optionally `showIf: { qid, opt }` and `fieldType`, exactly as in the `questions_asked` event below); answer it the same way, with `answers`. A running sub-agent (e.g. `"read_swim_board"`) is listed with `status: "InProgress"` - it blocks the conversation until its question is answered or it is cancelled, and its `id` is what the `/cancel` endpoint takes. Only `PendingApproval` entries are answerable/resolvable. Everything else is a gated write/destructive call - resolve via `.../resolve`. An empty array means the conversation has nothing outstanding - if the frontend appears "stuck" waiting for approval, calling this endpoint is the way to tell whether there's really a request to resolve or whether the client's local state is just out of sync.
 
 ---
@@ -264,6 +285,7 @@ The two message-sending endpoints and the tool-resolve/answer endpoints all stre
 | `usage` | `conversationId`, `model`, `inputTokens`, `outputTokens`, `cacheCreationInputTokens`, `cacheReadInputTokens` | Token usage for the turn that just completed |
 | `completed` | `conversationId`, `assistantMessageId` | The turn finished normally |
 | `error` | `message` | Something went wrong mid-turn |
+| `duplicate_message` | `conversationId` | A message with this `clientMessageId` was already received, so nothing was run - see [Resent messages](#resent-messages) |
 
 Consume with `curl -N` (disables buffering) or an `EventSource`/SSE client.
 
@@ -280,7 +302,7 @@ Consume with `curl -N` (disables buffering) or an `EventSource`/SSE client.
 | `session` | session id | `GET /api/sessions/{id}` |
 | `timedSwim` | timed swim id (one resource per swim) | `GET /api/timed-swims/{id}` |
 
-`action` is `created`, `updated` or `deleted`. A `deleted` resource no longer exists, so render it as a non-tappable card. `label` is a short title for the card (absent for `deleted`).
+`action` is `created`, `updated` or `deleted` (a restored timed swim is `updated`). A `deleted` resource cannot be opened, so render it as a non-tappable card. `label` is a short title for the card and may be absent for `deleted`.
 
 ---
 
@@ -427,7 +449,9 @@ How a swim went, as opposed to how much was swum: a time for a distance and stro
 Enums are accepted in any case on input and returned PascalCase (`Free`, `Scm`, `Push`).
 
 ### Logging through the chat
-The AI can log timed swims with the gated `create_timed_swims` tool: 1 to 50 swims per call, one approval card, all saved or none. They are always standalone (`sessionId` is `null`), and the rules under `POST` apply. When effort is described in words, the AI first reads the caller's wording with the read-only `get_effort_mappings` tool: the effort terms saved from swim-board interviews and the custom effort scale from preferences. It is told to ask, not estimate, when neither gives one percent.
+The AI can log timed swims with the gated `create_timed_swims` tool: 1 to 50 swims per call, all saved or none, after one approval card unless [auto-save](#auto-save) applies. They are always standalone (`sessionId` is `null`), and the rules under `POST` apply. When effort is described in words, the AI first reads the caller's wording with the read-only `get_effort_mappings` tool: the effort terms saved from swim-board interviews and the custom effort scale from preferences. It is told to ask, not estimate, when neither gives one percent.
+
+It can also find the caller's latest swims (`find_timed_swims`, newest logged first, at most 25, with an option for deleted ones), change only the named fields of one (`update_timed_swim`), and delete or restore them (`delete_timed_swims`, `restore_timed_swims`). An edit keeps every field it does not name, unlike `PUT`; changing the course does not convert distances. All of these act only on the caller's own swims, and all but finding are gated.
 
 #### Practice defaults
 To save follow-up questions (voice logging, say), the client may append a `<practice_defaults>` block to the `message` text of `POST /api/ai/conversations/messages` or `.../{conversationId}/messages`. There is no separate request field, and the server does not parse or check the block; the AI reads it.
@@ -505,7 +529,7 @@ Numbers must be above 0. `widthCm`, `heightCm` and `weight` take at most 2 decim
 Replaces the swim with the body, which has the same shape as `POST`. A `startType` or `finish` left out or sent as `null` is set to its default (`Dive`, `Hand`), **not** kept from the stored swim, so send both to keep other values. An `intensity` or top-level `strokeRateCyclesPerMinute` left out or sent as `null` clears the stored one. The id, owner and `createdAt` are kept, and the resistances are replaced as a whole. `404` if it is not the caller's; `400` as for `POST`, in which case nothing changes.
 
 ### `DELETE /api/timed-swims/{id}`
-`204`, or `404` if it is not the caller's.
+`204`, or `404` if it is not the caller's or is already deleted. The swim disappears from every list, read and metric, but is kept and can be restored through the chat (there is no restore endpoint). Deleted swims are not purged on a schedule; deleting the account erases them.
 
 ### `GET /api/timed-swims`
 Fastest first. All parameters optional; repeat a parameter for several values (`strokes=free&strokes=fly`).

@@ -75,6 +75,30 @@ public interface IAiTool : IAiToolDefinition
     Task<ToolExecutionResult> ExecuteAsync(ToolExecutionContext context, string inputJson, CancellationToken cancellationToken);
 }
 
+/// <summary>The kinds of write a chat in auto-save mode may carry out without approval, each with its own limit per reply.</summary>
+public enum AutoSaveKind
+{
+    Create,
+    Edit,
+    Delete,
+    Restore,
+}
+
+/// <summary>
+/// A gated tool that a chat in auto-save mode may run without asking. It stays <see cref="IAiToolDefinition.RequiresApproval"/>, so asking is
+/// what happens everywhere else, and past the limits of <see cref="Services.AutoSavePolicy"/>.
+/// </summary>
+public interface IAutoSaveTool : IAiToolDefinition
+{
+    AutoSaveKind AutoSaveKind { get; }
+
+    /// <summary>
+    /// How many records this call would change, or null when this particular call must be approved. Zero for a call that cannot change
+    /// anything (unreadable input, say): it runs at once and fails, so the model can put it right without bothering the user.
+    /// </summary>
+    Task<int?> AutoSaveCountAsync(Guid userId, string inputJson, CancellationToken cancellationToken);
+}
+
 /// <summary>Who is calling a tool and from where. <see cref="ConversationId"/> is the conversation the call was made in (a sub-agent's own conversation, when it is one).</summary>
 public sealed record ToolExecutionContext(Guid UserId, Guid ConversationId, string ToolUseId);
 

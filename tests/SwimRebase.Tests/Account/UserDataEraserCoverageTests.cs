@@ -17,7 +17,7 @@ public class UserDataEraserCoverageTests
 {
     private static readonly string[] KnownUserOwnedEntities =
     [
-        "Conversation", "CustomMetric", "EventLog", "ParachuteSize", "Session", "SessionDraft", "SessionFact", "SessionPreferences",
+        "AiClientMessage", "Conversation", "CustomMetric", "EventLog", "ParachuteSize", "Session", "SessionDraft", "SessionFact", "SessionPreferences",
         "Subscription", "ConversionUsage", "TimedSwim", "TokenUsageRecord", "ToolExecutionRequest", "UploadedImage", "UserEffortTerm", "UserSessionStats",
     ];
 

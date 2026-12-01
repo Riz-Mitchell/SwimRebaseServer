@@ -54,6 +54,7 @@ public sealed class ChatTurnLoop(
             .Select(t => new AiToolSpec(t.Name, t.Description, t.JsonSchema, t.RequiresApproval))
             .ToList();
         var imageToolNames = toolRegistry.GetAll().Where(t => t.Requires == ToolRequirement.ImageAttachment).Select(t => t.Name).ToHashSet();
+        var autoSavePolicy = new AutoSavePolicy();
 
         for (var iteration = 0; iteration < MaxLoopIterations; iteration++)
         {
@@ -140,7 +141,17 @@ public sealed class ChatTurnLoop(
                 yield break;
             }
 
-            var gated = completed.ToolCalls.Where(c => c.RequiresApproval).ToList();
+            var autoSaved = conversation.AutoSave
+                ? await ReserveAutoSavesAsync(userId, conversationId, completed.ToolCalls, autoSavePolicy, cancellationToken)
+                : [];
+            // A write made without approval cannot be taken back by dropping the connection, so its result must be stored whatever happens
+            // to the client: nothing is streamed and nothing is cancellable between running it and saving. Otherwise the history would keep a
+            // tool call with no result, and the conversation could not continue.
+            var holdEvents = autoSaved.Count > 0;
+            var turnToken = holdEvents ? CancellationToken.None : cancellationToken;
+            var held = new List<AiChatEvent>();
+
+            var gated = completed.ToolCalls.Where(c => c.RequiresApproval && !autoSaved.ContainsKey(c.ToolUseId)).ToList();
             if (gated.Count > 0)
             {
                 logger.LogInformation("[{ClassName}] Conversation {ConversationId} raised {GatedCount} gated call(s): {Tools}",
@@ -148,16 +159,19 @@ public sealed class ChatTurnLoop(
                 // A turn can mix gated calls with plain (read-only) ones, and the model needs every tool_use in the turn answered
                 // together. The plain ones are safe to run right now; record them as already-settled requests alongside the gated
                 // ones so whichever call settles the turn last folds everyone's result into the one tool_result message.
-                foreach (var call in completed.ToolCalls.Where(c => !c.RequiresApproval))
+                foreach (var call in completed.ToolCalls.Where(c => !gated.Contains(c)))
                 {
                     var plainTool = toolRegistry.Find(call.ToolName);
                     var plainName = plainTool?.DisplayName ?? call.ToolName;
                     var plainEffect = plainTool?.Effect ?? ToolEffect.Neutral;
-                    yield return new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, plainName, plainEffect);
+                    var plainStarted = new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, plainName, plainEffect);
+                    if (holdEvents) held.Add(plainStarted);
+                    else yield return plainStarted;
 
                     var plainStartedAt = Stopwatch.GetTimestamp();
-                    var plainSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, cancellationToken);
+                    var plainSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, turnToken);
                     LogToolResult(profile, conversationId, call, plainSummary, Stopwatch.GetElapsedTime(plainStartedAt));
+                    Settle(conversationId, call, plainSummary, autoSaved, autoSavePolicy);
                     var settledRequest = ConversationMessageFactory.CreateToolExecutionRequest(conversationId, userId, assistantMessage.Id, call);
                     settledRequest.Status = plainSummary.Success ? ToolExecutionStatus.Executed : ToolExecutionStatus.Failed;
                     settledRequest.ResultJson = plainSummary.ResultJson;
@@ -165,8 +179,10 @@ public sealed class ChatTurnLoop(
                     settledRequest.ResolvedAt = DateTimeOffset.UtcNow;
                     toolExecutions.Add(settledRequest);
 
-                    yield return new AiChatToolCompleted(
+                    var plainCompleted = new AiChatToolCompleted(
                         conversationId, call.ToolUseId, call.ToolName, plainName, plainEffect, plainSummary.Success, plainSummary.AffectedCount, plainSummary.Resources);
+                    if (holdEvents) held.Add(plainCompleted);
+                    else yield return plainCompleted;
                 }
 
                 var raised = new List<ToolExecutionRequest>();
@@ -178,14 +194,24 @@ public sealed class ChatTurnLoop(
 
                     var tool = toolRegistry.Find(call.ToolName);
                     var interaction = interactions.First(i => i.Kind == (tool?.Interaction ?? ToolInteractionKind.Approval));
-                    var events = await interaction.RaiseAsync(new ToolRaiseContext(userId, conversationId, call, request, tool, outcome), cancellationToken);
+                    var events = await interaction.RaiseAsync(new ToolRaiseContext(userId, conversationId, call, request, tool, outcome), turnToken);
+                    if (holdEvents)
+                    {
+                        held.AddRange(events);
+                        continue;
+                    }
+
                     foreach (var raisedEvent in events)
                     {
                         yield return raisedEvent;
                     }
                 }
 
-                await unitOfWork.SaveChangesAsync(cancellationToken);
+                await unitOfWork.SaveChangesAsync(turnToken);
+                foreach (var heldEvent in held)
+                {
+                    yield return heldEvent;
+                }
 
                 if (raised.All(r => r.Status is not (ToolExecutionStatus.PendingApproval or ToolExecutionStatus.InProgress)))
                 {
@@ -214,21 +240,30 @@ public sealed class ChatTurnLoop(
                 var callTool = toolRegistry.Find(call.ToolName);
                 var callDisplayName = callTool?.DisplayName ?? call.ToolName;
                 var callEffect = callTool?.Effect ?? ToolEffect.Neutral;
-                yield return new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, callDisplayName, callEffect);
+                var callStarted = new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, callDisplayName, callEffect);
+                if (holdEvents) held.Add(callStarted);
+                else yield return callStarted;
 
                 var toolStartedAt = Stopwatch.GetTimestamp();
-                var toolSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, cancellationToken);
+                var toolSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, turnToken);
                 LogToolResult(profile, conversationId, call, toolSummary, Stopwatch.GetElapsedTime(toolStartedAt));
+                Settle(conversationId, call, toolSummary, autoSaved, autoSavePolicy);
                 summaries.Add(toolSummary);
 
-                yield return new AiChatToolCompleted(
+                var callCompleted = new AiChatToolCompleted(
                     conversationId, call.ToolUseId, call.ToolName, callDisplayName, callEffect, toolSummary.Success, toolSummary.AffectedCount, toolSummary.Resources);
+                if (holdEvents) held.Add(callCompleted);
+                else yield return callCompleted;
             }
 
-            var toolResultSequence = await conversations.GetNextSequenceNumberAsync(conversationId, cancellationToken);
+            var toolResultSequence = await conversations.GetNextSequenceNumberAsync(conversationId, turnToken);
             conversations.AddMessage(ConversationMessageFactory.CreateToolResultMessage(conversationId, toolResultSequence, summaries));
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, cancellationToken);
+            await unitOfWork.SaveChangesAsync(turnToken);
+            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, turnToken);
+            foreach (var heldEvent in held)
+            {
+                yield return heldEvent;
+            }
 
             if (profile.TerminalToolName is { } terminal && summaries.Any(s => s.ToolName == terminal && s.Success))
             {
@@ -245,6 +280,55 @@ public sealed class ChatTurnLoop(
 
         logger.LogWarning("[{ClassName}] {Kind} conversation {ConversationId} hit the {Max}-iteration cap", nameof(ChatTurnLoop), profile.Kind, conversationId, MaxLoopIterations);
         yield return new AiChatError("Stopped after too many tool-use iterations.");
+    }
+
+    /// <summary>The gated calls of this turn that may run without approval, by tool use id, with what each reserved of the reply's limits.</summary>
+    private async Task<Dictionary<string, (AutoSaveKind Kind, int Count)>> ReserveAutoSavesAsync(
+        Guid userId, Guid conversationId, IReadOnlyList<ToolCallRequestedEvent> calls, AutoSavePolicy policy, CancellationToken cancellationToken)
+    {
+        var reserved = new Dictionary<string, (AutoSaveKind, int)>();
+        foreach (var call in calls.Where(c => c.RequiresApproval))
+        {
+            if (toolRegistry.Find(call.ToolName) is not IAutoSaveTool tool)
+            {
+                continue;
+            }
+
+            try
+            {
+                if (await tool.AutoSaveCountAsync(userId, call.InputJson, cancellationToken) is { } count && policy.TryReserve(tool.AutoSaveKind, count))
+                {
+                    reserved[call.ToolUseId] = (tool.AutoSaveKind, count);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Asking is always safe.
+                logger.LogWarning(ex, "[{ClassName}] Could not tell whether {Tool} may auto-save in conversation {ConversationId}; asking for approval",
+                    nameof(ChatTurnLoop), call.ToolName, conversationId);
+            }
+        }
+
+        return reserved;
+    }
+
+    private void Settle(
+        Guid conversationId, ToolCallRequestedEvent call, ToolResultSummary summary,
+        Dictionary<string, (AutoSaveKind Kind, int Count)> autoSaved, AutoSavePolicy policy)
+    {
+        if (!autoSaved.TryGetValue(call.ToolUseId, out var reservation))
+        {
+            return;
+        }
+
+        if (!summary.Success)
+        {
+            policy.Release(reservation.Kind, reservation.Count);
+            return;
+        }
+
+        logger.LogInformation("[{ClassName}] Auto-saved: {Tool} ran without approval in conversation {ConversationId}, affecting {Affected}",
+            nameof(ChatTurnLoop), call.ToolName, conversationId, summary.AffectedCount);
     }
 
     /// <summary>

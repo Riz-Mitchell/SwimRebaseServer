@@ -80,6 +80,13 @@ internal sealed class InMemoryConversationRepository : IConversationRepository
 
     public void Add(Conversation conversation) => Conversations.Add(conversation);
 
+    public List<AiClientMessage> ClientMessages { get; } = [];
+
+    public Task<AiClientMessage?> FindClientMessageAsync(Guid userId, Guid clientMessageId, CancellationToken cancellationToken) =>
+        Task.FromResult(ClientMessages.FirstOrDefault(m => m.UserId == userId && m.ClientMessageId == clientMessageId));
+
+    public void AddClientMessage(AiClientMessage clientMessage) => ClientMessages.Add(clientMessage);
+
     public Task<IReadOnlyList<ConversationMessage>> GetLiveContextMessagesAsync(Guid conversationId, CancellationToken cancellationToken) =>
         Task.FromResult<IReadOnlyList<ConversationMessage>>(
             Messages.Where(m => m.ConversationId == conversationId && !m.IsCompacted).OrderBy(m => m.SequenceNumber).ToList());
