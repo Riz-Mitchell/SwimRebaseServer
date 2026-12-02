@@ -83,6 +83,8 @@ public static class ServiceCollectionExtensions
         services.AddScoped<GatedToolApprovalResolver>();
         services.AddScoped<ChatTurnLoop>();
         services.AddScoped<ChatOrchestrator>();
+        services.AddSingleton<IConversationRunLease, ConversationRunLease>();
+        services.AddScoped<ChatRunGate>();
 
         return services;
     }

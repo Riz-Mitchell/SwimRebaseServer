@@ -45,7 +45,7 @@ public sealed class ConversationRunner(
             yield return chatEvent;
         }
 
-        if (outcome.ChildConversationId is { } childId)
+        if (outcome.ChildConversationId is { } childId && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogInformation("[{ClassName}] Conversation {ConversationId} started sub-agent conversation {ChildConversationId}; continuing into it", nameof(ConversationRunner), conversationId, childId);
             await foreach (var chatEvent in RunAsync(userId, childId, cancellationToken))
@@ -89,6 +89,12 @@ public sealed class ConversationRunner(
                         yield return chatEvent;
                     }
 
+                    yield break;
+                }
+
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    // Stopped as the sub-agent finished: its result is settled, and the parent picks up from there on the next message.
                     yield break;
                 }
 

@@ -74,6 +74,19 @@ public sealed class AiChatController(
             nameof(CancelToolRequest),
             cancellationToken);
 
+    /// <summary>
+    /// Stops the reply running in the chat, from any device. 202 when one was running (its stream ends with a <c>stopped</c> event), 204 when
+    /// nothing was. Not needed before sending: a new message stops the running reply itself.
+    /// </summary>
+    [HttpPost("conversations/{conversationId:guid}/stop")]
+    public async Task<IActionResult> StopReply(Guid conversationId, CancellationToken cancellationToken) =>
+        await conversationManagement.StopAsync(currentUser.UserId, conversationId, cancellationToken) switch
+        {
+            StopReplyResult.NotFound => NotFound(),
+            StopReplyResult.Stopping => Accepted(),
+            _ => NoContent(),
+        };
+
     [HttpGet("conversations")]
     public async Task<IActionResult> ListConversations(
         [FromQuery] ConversationSortBy sortBy = ConversationSortBy.LastMessageAt,
@@ -137,7 +150,7 @@ public sealed class AiChatController(
 
         return Ok(new
         {
-            items = items.Select(m => new { m.Id, m.SequenceNumber, m.Role, m.Content, images = ImagesFor(m), m.CreatedAt }),
+            items = items.Select(m => new { m.Id, m.SequenceNumber, m.Role, m.Content, images = ImagesFor(m), m.Stopped, m.CreatedAt }),
             hasMore,
             nextBefore = hasMore ? items[^1].SequenceNumber : (int?)null,
         });

@@ -24,6 +24,7 @@ namespace Ai.Application.Models;
 [JsonDerivedType(typeof(AiChatCompleted), "completed")]
 [JsonDerivedType(typeof(AiChatError), "error")]
 [JsonDerivedType(typeof(AiChatDuplicateMessage), "duplicate_message")]
+[JsonDerivedType(typeof(AiChatStopped), "stopped")]
 public abstract record AiChatEvent;
 
 public sealed record AiChatTextDelta(string Text) : AiChatEvent;
@@ -69,6 +70,12 @@ public sealed record AiChatError(string Message) : AiChatEvent;
 
 /// <summary>A message with this <c>clientMessageId</c> was already received, so nothing was run. Read that conversation to see what it did.</summary>
 public sealed record AiChatDuplicateMessage(Guid ConversationId) : AiChatEvent;
+
+/// <summary>
+/// The reply was stopped (the stop endpoint, or a newer message). Always the last event. Anything already saving finished first; text written
+/// before the stop is kept as a message marked <c>stopped</c>.
+/// </summary>
+public sealed record AiChatStopped(Guid ConversationId) : AiChatEvent;
 
 public enum AskedQuestionKind
 {

@@ -25,6 +25,12 @@ public interface IConversationRepository
     /// </summary>
     Task<IReadOnlyList<Guid>> GetConversationTreeIdsAsync(Guid conversationId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// The chat a conversation belongs to: itself for a chat, or the chat whose tool call started it (however deep) for a sub-agent's. Null
+    /// when it is not the user's. Replies are run one at a time per chat, so this is what <see cref="IConversationRunLease"/> is keyed on.
+    /// </summary>
+    Task<Guid?> FindRootChatIdAsync(Guid userId, Guid conversationId, CancellationToken cancellationToken);
+
     void Add(Conversation conversation);
 
     /// <summary>The message the user already sent under this id, if any.</summary>

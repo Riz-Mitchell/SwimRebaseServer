@@ -29,6 +29,18 @@ public class Conversation
 
     public DateTimeOffset? ArchivedAt { get; set; }
 
+    /// <summary>
+    /// The reply running in this chat, if any - one at a time, across every server instance (see <c>IConversationRunLease</c>). Only a chat
+    /// carries it: a sub-agent's conversation runs under the lease of the chat that started it.
+    /// </summary>
+    public Guid? ActiveRunId { get; set; }
+
+    /// <summary>Refreshed while the run is alive; a run that stops refreshing it (a crashed instance) can be taken over.</summary>
+    public DateTimeOffset? ActiveRunHeartbeatAt { get; set; }
+
+    /// <summary>Set when someone asks the running reply to stop; cleared when the next run starts.</summary>
+    public DateTimeOffset? StopRequestedAt { get; set; }
+
     public AiUser? AiUser { get; set; }
 
     public List<ConversationMessage> Messages { get; set; } = [];

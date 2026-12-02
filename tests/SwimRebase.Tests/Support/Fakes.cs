@@ -55,6 +55,18 @@ internal sealed class InMemoryConversationRepository : IConversationRepository
         Task.FromResult<IReadOnlyList<Conversation>>(
             Conversations.Where(c => c.UserId == userId && c.Kind == ConversationKinds.Chat && (includeArchived || !c.IsArchived)).ToList());
 
+    public Task<Guid?> FindRootChatIdAsync(Guid userId, Guid conversationId, CancellationToken cancellationToken)
+    {
+        var current = Conversations.FirstOrDefault(c => c.Id == conversationId && c.UserId == userId);
+        while (current?.ParentToolExecutionRequestId is { } parentRequestId)
+        {
+            var parent = ToolExecutionRequests.FirstOrDefault(r => r.Id == parentRequestId);
+            current = parent is null ? null : Conversations.FirstOrDefault(c => c.Id == parent.ConversationId && c.UserId == userId);
+        }
+
+        return Task.FromResult(current?.Id);
+    }
+
     public Task<IReadOnlyList<Guid>> GetConversationTreeIdsAsync(Guid conversationId, CancellationToken cancellationToken)
     {
         var allIds = new HashSet<Guid> { conversationId };
@@ -250,7 +262,12 @@ internal sealed class InMemoryUploadedImageRepository : IUploadedImageRepository
 /// <summary>What the scripted model does on one turn: optional prose, then zero or more tool calls.</summary>
 internal sealed record ScriptedReply(string Text, params (string Name, string InputJson)[] ToolCalls)
 {
+    /// <summary>Streams the text, then hangs until the request is cancelled - a reply still being written when it is stopped.</summary>
+    public bool Hang { get; init; }
+
     public static ScriptedReply Say(string text) => new(text);
+
+    public static ScriptedReply HangAfter(string text) => new(text) { Hang = true };
 
     public static ScriptedReply Call(string name, string inputJson) => new(string.Empty, (name, inputJson));
 }
@@ -264,6 +281,9 @@ internal sealed class ScriptedChatClient(params ScriptedReply[] replies) : IAiCh
     public List<ChatTurnRequest> Requests { get; } = [];
 
     public int Remaining => _replies.Count;
+
+    /// <summary>Set once a <see cref="ScriptedReply.Hang"/> reply has streamed its text and is waiting to be stopped.</summary>
+    public TaskCompletionSource Hanging { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     public async IAsyncEnumerable<ChatStreamEvent> StreamTurnAsync(ChatTurnRequest request, [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -287,6 +307,12 @@ internal sealed class ScriptedChatClient(params ScriptedReply[] replies) : IAiCh
         if (reply.Text.Length > 0)
         {
             yield return new TextDeltaEvent(reply.Text);
+        }
+
+        if (reply.Hang)
+        {
+            Hanging.TrySetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
         yield return new TurnCompletedEvent(

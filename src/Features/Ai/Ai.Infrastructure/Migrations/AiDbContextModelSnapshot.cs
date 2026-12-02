@@ -73,6 +73,14 @@ namespace Ai.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("id");
 
+                    b.Property<DateTimeOffset?>("ActiveRunHeartbeatAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("active_run_heartbeat_at");
+
+                    b.Property<Guid?>("ActiveRunId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("active_run_id");
+
                     b.Property<DateTimeOffset?>("ArchivedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("archived_at");
@@ -106,6 +114,10 @@ namespace Ai.Infrastructure.Migrations
                     b.Property<Guid?>("ParentToolExecutionRequestId")
                         .HasColumnType("uuid")
                         .HasColumnName("parent_tool_execution_request_id");
+
+                    b.Property<DateTimeOffset?>("StopRequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("stop_requested_at");
 
                     b.Property<string>("Title")
                         .HasMaxLength(200)
@@ -165,6 +177,12 @@ namespace Ai.Infrastructure.Migrations
                     b.Property<int>("SequenceNumber")
                         .HasColumnType("integer")
                         .HasColumnName("sequence_number");
+
+                    b.Property<bool>("Stopped")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("stopped");
 
                     b.HasKey("Id")
                         .HasName("pk_conversation_messages");

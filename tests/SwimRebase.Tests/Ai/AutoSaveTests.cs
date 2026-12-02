@@ -247,10 +247,10 @@ public class AutoSaveTests
         var rig = new Rig(autoSave: true, Calls(calls), Done);
         using var connection = new CancellationTokenSource();
 
-        // The client goes away at the first thing it hears about the tool: nothing after this point of the stream is run.
+        // The client goes away at the first thing it hears once the tool has run: nothing after this point of the stream is run.
         await foreach (var e in rig.Runner.RunAsync(UserId, rig.ChatId, connection.Token))
         {
-            if (e is AiChatToolStarted or AiChatToolCompleted or AiChatPermissionRequired or AiChatQuestionAsked)
+            if (e is AiChatToolCompleted or AiChatPermissionRequired or AiChatQuestionAsked)
             {
                 await connection.CancelAsync();
                 break;
@@ -267,6 +267,26 @@ public class AutoSaveTests
         {
             Assert.False(Assert.Single(rig.Results()).IsError);
         }
+    }
+
+    [Fact]
+    public async Task A_client_leaving_before_the_tools_run_closes_them_as_not_run()
+    {
+        var rig = new Rig(autoSave: true, Calls(Create(1)), Done);
+        using var connection = new CancellationTokenSource();
+
+        await foreach (var e in rig.Runner.RunAsync(UserId, rig.ChatId, connection.Token))
+        {
+            if (e is AiChatToolStarted)
+            {
+                await connection.CancelAsync();
+                break;
+            }
+        }
+
+        Assert.Empty(rig.Swims.Swims);
+        var result = Assert.Single(rig.Results());
+        Assert.Equal((ChatTurnLoop.NotRunToolResult, true), (result.ResultJson, result.IsError));
     }
 
     [Fact]
@@ -312,31 +332,20 @@ public class AutoSaveTests
         Assert.Equal(2, rig.Swims.Swims.Count);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task An_interrupted_turn_is_closed_once_it_is_old_enough_to_be_dead(bool old)
+    [Fact]
+    public async Task An_interrupted_turn_is_closed_when_the_next_message_arrives()
     {
         var rig = new Rig(autoSave: false, Done);
-        var assistant = ConversationMessageFactory.CreateAssistantMessage(
-            rig.ChatId, 2, string.Empty, ChatContentJson.Serialize([new ToolUseContentBlock("toolu_lost", CreateTimedSwimsTool.Name, "{}")]));
-        assistant.CreatedAt = DateTimeOffset.UtcNow - (old ? ChatOrchestrator.InterruptedTurnGrace * 2 : TimeSpan.Zero);
-        rig.Conversations.AddMessage(assistant);
+        // A turn whose server crashed between the tool call and its result. Nothing holds the chat, so it can't still be running.
+        rig.Conversations.AddMessage(ConversationMessageFactory.CreateAssistantMessage(
+            rig.ChatId, 2, string.Empty, ChatContentJson.Serialize([new ToolUseContentBlock("toolu_lost", CreateTimedSwimsTool.Name, "{}")])));
 
         var events = await rig.SendAsync(rig.ChatId);
 
-        if (old)
-        {
-            Assert.Contains(events, e => e is AiChatCompleted);
-            var result = Assert.Single(rig.Results());
-            Assert.Equal(("toolu_lost", ChatOrchestrator.InterruptedToolResult, true), (result.ToolUseId, result.ResultJson, result.IsError));
-            Assert.Equal([MessageRole.User, MessageRole.Assistant, MessageRole.Tool, MessageRole.User, MessageRole.Assistant],
-                rig.Conversations.Messages.OrderBy(m => m.SequenceNumber).Select(m => m.Role));
-        }
-        else
-        {
-            Assert.IsType<AiChatError>(Assert.Single(events));
-            Assert.Equal(2, rig.Conversations.Messages.Count);
-        }
+        Assert.Contains(events, e => e is AiChatCompleted);
+        var result = Assert.Single(rig.Results());
+        Assert.Equal(("toolu_lost", ChatOrchestrator.InterruptedToolResult, true), (result.ToolUseId, result.ResultJson, result.IsError));
+        Assert.Equal([MessageRole.User, MessageRole.Assistant, MessageRole.Tool, MessageRole.User, MessageRole.Assistant],
+            rig.Conversations.Messages.OrderBy(m => m.SequenceNumber).Select(m => m.Role));
     }
 }
