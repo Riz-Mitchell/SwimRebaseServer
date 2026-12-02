@@ -58,6 +58,13 @@ public sealed class ChatTurnLoop(
 
         for (var iteration = 0; iteration < MaxLoopIterations; iteration++)
         {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Stopped, or the client left, between steps. Everything so far is saved, so there is nothing to tidy up.
+                logger.LogInformation("[{ClassName}] Conversation {ConversationId} reply stopped before model turn {Iteration}", nameof(ChatTurnLoop), conversationId, iteration);
+                yield break;
+            }
+
             var summary = await conversations.GetLatestSummaryAsync(conversationId, cancellationToken);
             var liveMessages = await conversations.GetLiveContextMessagesAsync(conversationId, cancellationToken);
             var storedMessages = ChatContextMapper.ToChatMessages(liveMessages);
@@ -68,33 +75,61 @@ public sealed class ChatTurnLoop(
             var textBuffer = new StringBuilder();
             TurnCompletedEvent? completed = null;
             var faulted = false;
+            var cut = false;
 
             yield return new AiChatTurnStarted(conversationId);
 
             var turnStartedAt = Stopwatch.GetTimestamp();
 
-            await foreach (var evt in chatClient.StreamTurnAsync(
+            var stream = chatClient.StreamTurnAsync(
                 new ChatTurnRequest(
                     chatMessages, BuildSystemPrompt(profile, summary), tools,
                     Model: profile.Model, MaxTokens: profile.MaxTokens,
                     PromptCaching: profile.PromptCaching, RequireToolUse: profile.RequireToolUse, Effort: profile.Effort),
-                cancellationToken))
+                cancellationToken).GetAsyncEnumerator(cancellationToken);
+            try
             {
-                switch (evt)
+                while (true)
                 {
-                    case TextDeltaEvent delta:
-                        textBuffer.Append(delta.Text);
-                        yield return new AiChatTextDelta(delta.Text);
+                    var (hasNext, stopped) = await NextAsync(stream, cancellationToken);
+                    if (!hasNext)
+                    {
+                        cut = stopped;
                         break;
-                    case TurnCompletedEvent tc:
-                        completed = tc;
-                        break;
-                    case ErrorEvent err:
-                        logger.LogError("[{ClassName}] Model stream failed for conversation {ConversationId}: {Message}", nameof(ChatTurnLoop), conversationId, err.Message);
-                        yield return new AiChatError(err.Message);
-                        faulted = true;
-                        break;
+                    }
+
+                    switch (stream.Current)
+                    {
+                        case TextDeltaEvent delta:
+                            textBuffer.Append(delta.Text);
+                            yield return new AiChatTextDelta(delta.Text);
+                            break;
+                        case TurnCompletedEvent tc:
+                            completed = tc;
+                            break;
+                        case ErrorEvent err:
+                            logger.LogError("[{ClassName}] Model stream failed for conversation {ConversationId}: {Message}", nameof(ChatTurnLoop), conversationId, err.Message);
+                            yield return new AiChatError(err.Message);
+                            faulted = true;
+                            break;
+                    }
                 }
+            }
+            finally
+            {
+                await stream.DisposeAsync();
+                if (completed is null)
+                {
+                    // Cut off part-way (a stop, the client leaving, a failed stream): keep what the user already saw.
+                    await SaveStoppedReplyAsync(conversationId, textBuffer.ToString());
+                }
+            }
+
+            if (cut)
+            {
+                logger.LogInformation("[{ClassName}] Conversation {ConversationId} reply stopped while the model was writing ({Chars} chars kept)",
+                    nameof(ChatTurnLoop), conversationId, textBuffer.Length);
+                yield break;
             }
 
             if (faulted)
@@ -111,21 +146,22 @@ public sealed class ChatTurnLoop(
 
             LogTurn(profile, conversationId, iteration, chatMessages, tools, completed, Stopwatch.GetElapsedTime(turnStartedAt));
 
+            // The reply is complete and paid for: it is kept whatever happens to the client from here.
             tokenUsage.Add(ConversationMessageFactory.CreateUsageRecord(userId, conversationId, completed.Usage));
-            yield return new AiChatUsage(
+            var assistantSequence = await conversations.GetNextSequenceNumberAsync(conversationId, CancellationToken.None);
+            var assistantMessage = ConversationMessageFactory.CreateAssistantMessage(
+                conversationId, assistantSequence, textBuffer.ToString(), completed.AssistantRawContentJson);
+            conversations.AddMessage(assistantMessage);
+            await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, CancellationToken.None);
+
+            var usageEvent = new AiChatUsage(
                 conversationId,
                 completed.Usage.Model,
                 completed.Usage.InputTokens,
                 completed.Usage.OutputTokens,
                 completed.Usage.CacheCreationInputTokens,
                 completed.Usage.CacheReadInputTokens);
-
-            var assistantSequence = await conversations.GetNextSequenceNumberAsync(conversationId, cancellationToken);
-            var assistantMessage = ConversationMessageFactory.CreateAssistantMessage(
-                conversationId, assistantSequence, textBuffer.ToString(), completed.AssistantRawContentJson);
-            conversations.AddMessage(assistantMessage);
-            await unitOfWork.SaveChangesAsync(cancellationToken);
-            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, cancellationToken);
 
             if (completed.ToolCalls.Count == 0)
             {
@@ -137,52 +173,77 @@ public sealed class ChatTurnLoop(
                 }
 
                 outcome.EndedWithoutToolCall = true;
+                yield return usageEvent;
                 yield return new AiChatCompleted(conversationId, assistantMessage.Id);
                 yield break;
             }
 
-            var autoSaved = conversation.AutoSave
-                ? await ReserveAutoSavesAsync(userId, conversationId, completed.ToolCalls, autoSavePolicy, cancellationToken)
-                : [];
-            // A write made without approval cannot be taken back by dropping the connection, so its result must be stored whatever happens
-            // to the client: nothing is streamed and nothing is cancellable between running it and saving. Otherwise the history would keep a
-            // tool call with no result, and the conversation could not continue.
-            var holdEvents = autoSaved.Count > 0;
-            var turnToken = holdEvents ? CancellationToken.None : cancellationToken;
-            var held = new List<AiChatEvent>();
+            if (cancellationToken.IsCancellationRequested)
+            {
+                // Stopped as the model finished asking for tools: none of them runs, and the history says so.
+                await CloseUnrunCallsAsync(conversationId, completed.ToolCalls);
+                yield return usageEvent;
+                yield break;
+            }
 
+            var autoSaved = conversation.AutoSave
+                ? await ReserveAutoSavesAsync(userId, conversationId, completed.ToolCalls, autoSavePolicy, CancellationToken.None)
+                : [];
             var gated = completed.ToolCalls.Where(c => c.RequiresApproval && !autoSaved.ContainsKey(c.ToolUseId)).ToList();
+            var plain = completed.ToolCalls.Where(c => !gated.Contains(c)).ToList();
+
+            // Announce the calls about to run. Nothing has run yet, so a client leaving here only needs the calls closed as not run.
+            var announced = false;
+            try
+            {
+                yield return usageEvent;
+                foreach (var call in plain)
+                {
+                    var (displayName, effect) = Describe(call);
+                    yield return new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, displayName, effect);
+                }
+
+                announced = true;
+            }
+            finally
+            {
+                if (!announced)
+                {
+                    await CloseUnrunCallsAsync(conversationId, completed.ToolCalls);
+                }
+            }
+
+            // From the first run to the save, nothing is streamed and nothing is cancelled: a stop or a client leaving takes effect once every
+            // result is stored, so no write is ever left without a result in the history (which would also block the chat for good).
+            var held = new List<AiChatEvent>();
+            var summaries = new List<ToolResultSummary>();
+            foreach (var call in plain)
+            {
+                var (displayName, effect) = Describe(call);
+                var toolStartedAt = Stopwatch.GetTimestamp();
+                var toolSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, CancellationToken.None);
+                LogToolResult(profile, conversationId, call, toolSummary, Stopwatch.GetElapsedTime(toolStartedAt));
+                Settle(conversationId, call, toolSummary, autoSaved, autoSavePolicy);
+                summaries.Add(toolSummary);
+                held.Add(new AiChatToolCompleted(
+                    conversationId, call.ToolUseId, call.ToolName, displayName, effect, toolSummary.Success, toolSummary.AffectedCount, toolSummary.Resources));
+            }
+
             if (gated.Count > 0)
             {
                 logger.LogInformation("[{ClassName}] Conversation {ConversationId} raised {GatedCount} gated call(s): {Tools}",
                     nameof(ChatTurnLoop), conversationId, gated.Count, string.Join(",", gated.Select(c => c.ToolName)));
-                // A turn can mix gated calls with plain (read-only) ones, and the model needs every tool_use in the turn answered
-                // together. The plain ones are safe to run right now; record them as already-settled requests alongside the gated
-                // ones so whichever call settles the turn last folds everyone's result into the one tool_result message.
-                foreach (var call in completed.ToolCalls.Where(c => !gated.Contains(c)))
+                // A turn can mix gated calls with plain ones, and the model needs every tool_use in the turn answered together. The plain
+                // ones have run; record them as already-settled requests alongside the gated ones, so whichever call settles the turn last
+                // folds everyone's result into the one tool_result message.
+                for (var i = 0; i < plain.Count; i++)
                 {
-                    var plainTool = toolRegistry.Find(call.ToolName);
-                    var plainName = plainTool?.DisplayName ?? call.ToolName;
-                    var plainEffect = plainTool?.Effect ?? ToolEffect.Neutral;
-                    var plainStarted = new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, plainName, plainEffect);
-                    if (holdEvents) held.Add(plainStarted);
-                    else yield return plainStarted;
-
-                    var plainStartedAt = Stopwatch.GetTimestamp();
-                    var plainSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, turnToken);
-                    LogToolResult(profile, conversationId, call, plainSummary, Stopwatch.GetElapsedTime(plainStartedAt));
-                    Settle(conversationId, call, plainSummary, autoSaved, autoSavePolicy);
-                    var settledRequest = ConversationMessageFactory.CreateToolExecutionRequest(conversationId, userId, assistantMessage.Id, call);
-                    settledRequest.Status = plainSummary.Success ? ToolExecutionStatus.Executed : ToolExecutionStatus.Failed;
-                    settledRequest.ResultJson = plainSummary.ResultJson;
-                    settledRequest.AffectedCount = plainSummary.AffectedCount;
+                    var settledRequest = ConversationMessageFactory.CreateToolExecutionRequest(conversationId, userId, assistantMessage.Id, plain[i]);
+                    settledRequest.Status = summaries[i].Success ? ToolExecutionStatus.Executed : ToolExecutionStatus.Failed;
+                    settledRequest.ResultJson = summaries[i].ResultJson;
+                    settledRequest.AffectedCount = summaries[i].AffectedCount;
                     settledRequest.ResolvedAt = DateTimeOffset.UtcNow;
                     toolExecutions.Add(settledRequest);
-
-                    var plainCompleted = new AiChatToolCompleted(
-                        conversationId, call.ToolUseId, call.ToolName, plainName, plainEffect, plainSummary.Success, plainSummary.AffectedCount, plainSummary.Resources);
-                    if (holdEvents) held.Add(plainCompleted);
-                    else yield return plainCompleted;
                 }
 
                 var raised = new List<ToolExecutionRequest>();
@@ -194,20 +255,11 @@ public sealed class ChatTurnLoop(
 
                     var tool = toolRegistry.Find(call.ToolName);
                     var interaction = interactions.First(i => i.Kind == (tool?.Interaction ?? ToolInteractionKind.Approval));
-                    var events = await interaction.RaiseAsync(new ToolRaiseContext(userId, conversationId, call, request, tool, outcome), turnToken);
-                    if (holdEvents)
-                    {
-                        held.AddRange(events);
-                        continue;
-                    }
-
-                    foreach (var raisedEvent in events)
-                    {
-                        yield return raisedEvent;
-                    }
+                    held.AddRange(await interaction.RaiseAsync(new ToolRaiseContext(userId, conversationId, call, request, tool, outcome), CancellationToken.None));
                 }
 
-                await unitOfWork.SaveChangesAsync(turnToken);
+                // Saved before the app hears of any request, so an approval card always refers to a stored request.
+                await unitOfWork.SaveChangesAsync(CancellationToken.None);
                 foreach (var heldEvent in held)
                 {
                     yield return heldEvent;
@@ -234,32 +286,10 @@ public sealed class ChatTurnLoop(
                 yield break;
             }
 
-            var summaries = new List<ToolResultSummary>();
-            foreach (var call in completed.ToolCalls)
-            {
-                var callTool = toolRegistry.Find(call.ToolName);
-                var callDisplayName = callTool?.DisplayName ?? call.ToolName;
-                var callEffect = callTool?.Effect ?? ToolEffect.Neutral;
-                var callStarted = new AiChatToolStarted(conversationId, call.ToolUseId, call.ToolName, callDisplayName, callEffect);
-                if (holdEvents) held.Add(callStarted);
-                else yield return callStarted;
-
-                var toolStartedAt = Stopwatch.GetTimestamp();
-                var toolSummary = await toolExecutor.ExecuteAsync(userId, conversationId, call.ToolUseId, call.ToolName, call.InputJson, turnToken);
-                LogToolResult(profile, conversationId, call, toolSummary, Stopwatch.GetElapsedTime(toolStartedAt));
-                Settle(conversationId, call, toolSummary, autoSaved, autoSavePolicy);
-                summaries.Add(toolSummary);
-
-                var callCompleted = new AiChatToolCompleted(
-                    conversationId, call.ToolUseId, call.ToolName, callDisplayName, callEffect, toolSummary.Success, toolSummary.AffectedCount, toolSummary.Resources);
-                if (holdEvents) held.Add(callCompleted);
-                else yield return callCompleted;
-            }
-
-            var toolResultSequence = await conversations.GetNextSequenceNumberAsync(conversationId, turnToken);
+            var toolResultSequence = await conversations.GetNextSequenceNumberAsync(conversationId, CancellationToken.None);
             conversations.AddMessage(ConversationMessageFactory.CreateToolResultMessage(conversationId, toolResultSequence, summaries));
-            await unitOfWork.SaveChangesAsync(turnToken);
-            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, turnToken);
+            await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, CancellationToken.None);
             foreach (var heldEvent in held)
             {
                 yield return heldEvent;
@@ -274,12 +304,84 @@ public sealed class ChatTurnLoop(
                 yield break;
             }
 
+            if (cancellationToken.IsCancellationRequested)
+            {
+                logger.LogInformation("[{ClassName}] Conversation {ConversationId} reply stopped after its tools ran", nameof(ChatTurnLoop), conversationId);
+                yield break;
+            }
+
             await compaction.CompactIfNeededAsync(conversationId, userId, cancellationToken);
             // Loop again - the tool results just persisted are picked up as live context above.
         }
 
         logger.LogWarning("[{ClassName}] {Kind} conversation {ConversationId} hit the {Max}-iteration cap", nameof(ChatTurnLoop), profile.Kind, conversationId, MaxLoopIterations);
         yield return new AiChatError("Stopped after too many tool-use iterations.");
+    }
+
+    public const string NotRunToolResult = "Not run: the user stopped the reply before this ran.";
+
+    /// <summary>The next stream event; a stream ended by cancellation (which can surface as an I/O error from the client) reports Stopped.</summary>
+    private static async Task<(bool HasNext, bool Stopped)> NextAsync(IAsyncEnumerator<ChatStreamEvent> stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await stream.MoveNextAsync(), false);
+        }
+        catch (Exception) when (cancellationToken.IsCancellationRequested)
+        {
+            return (false, true);
+        }
+    }
+
+    private (string DisplayName, ToolEffect Effect) Describe(ToolCallRequestedEvent call)
+    {
+        var tool = toolRegistry.Find(call.ToolName);
+        return (tool?.DisplayName ?? call.ToolName, tool?.Effect ?? ToolEffect.Neutral);
+    }
+
+    /// <summary>Keeps the text of a reply cut off part-way, marked stopped. Never throws: it runs while the reply is being torn down.</summary>
+    private async Task SaveStoppedReplyAsync(Guid conversationId, string text)
+    {
+        // The model API rejects an assistant message that ends in whitespace or is empty.
+        text = text.TrimEnd();
+        if (text.Length == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var sequence = await conversations.GetNextSequenceNumberAsync(conversationId, CancellationToken.None);
+            var message = ConversationMessageFactory.CreateAssistantMessage(conversationId, sequence, text, ChatContentJson.Serialize([new TextContentBlock(text)]));
+            message.Stopped = true;
+            conversations.AddMessage(message);
+            await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            await conversations.TouchLastMessageAtAsync(conversationId, DateTimeOffset.UtcNow, CancellationToken.None);
+            logger.LogInformation("[{ClassName}] Kept {Chars} chars of a stopped reply in conversation {ConversationId}", nameof(ChatTurnLoop), text.Length, conversationId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "[{ClassName}] Could not keep the stopped reply in conversation {ConversationId}", nameof(ChatTurnLoop), conversationId);
+        }
+    }
+
+    /// <summary>Gives each call a "not run" result, so the history stays valid. Never throws: it can run while the reply is being torn down.</summary>
+    private async Task CloseUnrunCallsAsync(Guid conversationId, IReadOnlyList<ToolCallRequestedEvent> calls)
+    {
+        try
+        {
+            var sequence = await conversations.GetNextSequenceNumberAsync(conversationId, CancellationToken.None);
+            conversations.AddMessage(ConversationMessageFactory.CreateUnfinishedToolResultMessage(
+                conversationId, sequence, calls.Select(c => (c.ToolUseId, c.ToolName)), toolRegistry, NotRunToolResult));
+            await unitOfWork.SaveChangesAsync(CancellationToken.None);
+            logger.LogInformation("[{ClassName}] Conversation {ConversationId} stopped before {Count} tool call(s) ran; closed them as not run",
+                nameof(ChatTurnLoop), conversationId, calls.Count);
+        }
+        catch (Exception ex)
+        {
+            // The next message repairs it (see ChatOrchestrator).
+            logger.LogWarning(ex, "[{ClassName}] Could not close the unrun tool calls in conversation {ConversationId}", nameof(ChatTurnLoop), conversationId);
+        }
     }
 
     /// <summary>The gated calls of this turn that may run without approval, by tool use id, with what each reserved of the reply's limits.</summary>

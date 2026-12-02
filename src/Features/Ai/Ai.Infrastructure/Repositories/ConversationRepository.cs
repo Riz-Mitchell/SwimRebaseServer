@@ -39,6 +39,41 @@ public sealed class ConversationRepository(AiDbContext db) : IConversationReposi
         return await ordered.ToListAsync(cancellationToken);
     }
 
+    public async Task<Guid?> FindRootChatIdAsync(Guid userId, Guid conversationId, CancellationToken cancellationToken)
+    {
+        var id = conversationId;
+        // Bounded so a broken link can never loop; sub-agents are nested one level deep today.
+        for (var depth = 0; depth < 8; depth++)
+        {
+            var current = await db.Conversations
+                .Where(c => c.Id == id && c.UserId == userId)
+                .Select(c => new { c.ParentToolExecutionRequestId })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (current is null)
+            {
+                return null;
+            }
+
+            if (current.ParentToolExecutionRequestId is not { } parentRequestId)
+            {
+                return id;
+            }
+
+            var parentConversationId = await db.ToolExecutionRequests
+                .Where(t => t.Id == parentRequestId && t.UserId == userId)
+                .Select(t => (Guid?)t.ConversationId)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (parentConversationId is not { } next)
+            {
+                return null;
+            }
+
+            id = next;
+        }
+
+        return null;
+    }
+
     public void Add(Conversation conversation) => db.Conversations.Add(conversation);
 
     // Untracked, so it asks the database: after losing a race to save the same id, the context still holds this request's own copy.

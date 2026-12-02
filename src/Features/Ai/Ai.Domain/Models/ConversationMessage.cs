@@ -25,5 +25,8 @@ public class ConversationMessage
 
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>An assistant reply that was stopped part-way: it holds only the text written before the stop.</summary>
+    public bool Stopped { get; set; }
+
     public Conversation? Conversation { get; set; }
 }

@@ -19,6 +19,7 @@ public sealed class ConversationMessageConfiguration : IEntityTypeConfiguration<
         // of first position and breaks System.Text.Json's polymorphic deserialization on read-back.
         builder.Property(m => m.RawContentJson).HasColumnType("text");
         builder.Property(m => m.CreatedAt).IsRequired();
+        builder.Property(m => m.Stopped).HasDefaultValue(false).IsRequired();
 
         // Enforces ordering per conversation and backs the "live (non-compacted) context" query.
         builder.HasIndex(m => new { m.ConversationId, m.SequenceNumber }).IsUnique();

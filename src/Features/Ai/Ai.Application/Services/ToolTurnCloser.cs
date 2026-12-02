@@ -80,19 +80,31 @@ public sealed class ToolTurnCloser(
                 yield break;
             }
 
+            // Announce the calls about to run. Nothing has run yet, so a client leaving here rolls everything back, and the request can be
+            // settled again.
+            phase = "announce approved calls";
+            var toRun = siblings.Where(NeedsRun).ToList();
+            foreach (var sibling in toRun)
+            {
+                var (displayName, effect) = Describe(sibling.ToolName);
+                yield return new AiChatToolStarted(request.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, displayName, effect);
+            }
+
+            // From the first run to the commit, nothing is streamed and nothing is cancelled. A write in another feature's database can't
+            // be rolled back with this transaction, so once anything has run, its result and the settled requests must be committed.
             phase = "execute siblings and write tool_result";
-            await foreach (var chatEvent in ExecuteResolvedSiblingsAsync(userId, request, siblings, cancellationToken))
+            var held = await ExecuteResolvedSiblingsAsync(userId, request, siblings);
+
+            phase = "commit";
+            await transaction.CommitAsync(CancellationToken.None);
+            resolution.ReadyConversationId = request.ConversationId;
+            finished = true;
+            foreach (var chatEvent in held)
             {
                 yield return chatEvent;
             }
 
-            phase = "commit";
-            await transaction.CommitAsync(cancellationToken);
-
-            phase = "compaction";
             await compaction.CompactIfNeededAsync(request.ConversationId, userId, cancellationToken);
-            resolution.ReadyConversationId = request.ConversationId;
-            finished = true;
             _logger.LogInformation(
                 "[{ClassName}] Tool turn conv={ConversationId} request={RequestId} tool={Tool} settled as {Status}; turn closed with {Siblings} tool result(s) ms={ElapsedMs}",
                 nameof(ToolTurnCloser), request.ConversationId, request.Id, request.ToolName, request.Status, siblings.Count,
@@ -111,16 +123,26 @@ public sealed class ToolTurnCloser(
         }
     }
 
-    private async IAsyncEnumerable<AiChatEvent> ExecuteResolvedSiblingsAsync(
-        Guid userId, ToolExecutionRequest request, IReadOnlyList<ToolExecutionRequest> siblings,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+    /// <summary>A call approved but not yet run: not declined, not already settled, and not a question or a sub-agent (those carry their result).</summary>
+    private bool NeedsRun(ToolExecutionRequest sibling) =>
+        sibling.Status is not (ToolExecutionStatus.Denied or ToolExecutionStatus.Executed or ToolExecutionStatus.Failed)
+        && toolRegistry.Find(sibling.ToolName)?.Interaction is not (ToolInteractionKind.Question or ToolInteractionKind.SubAgent);
+
+    private (string DisplayName, ToolEffect Effect) Describe(string toolName)
     {
+        var tool = toolRegistry.Find(toolName);
+        return (tool?.DisplayName ?? toolName, tool?.Effect ?? ToolEffect.Neutral);
+    }
+
+    /// <summary>Runs the approved siblings and adds the turn's tool_result message, without cancellation. Returns the completions to stream after the commit.</summary>
+    private async Task<List<AiChatEvent>> ExecuteResolvedSiblingsAsync(Guid userId, ToolExecutionRequest request, IReadOnlyList<ToolExecutionRequest> siblings)
+    {
+        var held = new List<AiChatEvent>();
         var summaries = new List<ToolResultSummary>();
         foreach (var sibling in siblings)
         {
             var siblingTool = toolRegistry.Find(sibling.ToolName);
-            var displayName = siblingTool?.DisplayName ?? sibling.ToolName;
-            var effect = siblingTool?.Effect ?? ToolEffect.Neutral;
+            var (displayName, effect) = Describe(sibling.ToolName);
 
             if (sibling.Status == ToolExecutionStatus.Denied)
             {
@@ -133,8 +155,7 @@ public sealed class ToolTurnCloser(
 
             // Already settled with its result stashed in ResultJson: a question's answer, a sub-agent's summary, the reason it
             // couldn't run, or a plain call the turn loop executed ahead of the gated ones - nothing left to execute.
-            if (siblingTool?.Interaction is ToolInteractionKind.Question or ToolInteractionKind.SubAgent
-                || sibling.Status is ToolExecutionStatus.Executed or ToolExecutionStatus.Failed)
+            if (!NeedsRun(sibling))
             {
                 var succeeded = sibling.Status != ToolExecutionStatus.Failed;
                 summaries.Add(new ToolResultSummary(
@@ -143,11 +164,9 @@ public sealed class ToolTurnCloser(
                 continue;
             }
 
-            yield return new AiChatToolStarted(request.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, displayName, effect);
-
             var executeStartedAt = Stopwatch.GetTimestamp();
             var summary = await toolExecutor.ExecuteAsync(
-                userId, sibling.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, sibling.InputJson, cancellationToken);
+                userId, sibling.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, sibling.InputJson, CancellationToken.None);
             const string template = "[{ClassName}] Tool {Tool} {Outcome} after approval conv={ConversationId} request={RequestId} resultChars={ResultChars} ms={ElapsedMs}";
             var executeElapsedMs = (long)Stopwatch.GetElapsedTime(executeStartedAt).TotalMilliseconds;
             if (summary.Success)
@@ -164,12 +183,13 @@ public sealed class ToolTurnCloser(
                 ? summary with { ResultJson = $"{ApprovedPrefix}{summary.ResultJson}" }
                 : summary);
 
-            yield return new AiChatToolCompleted(
-                request.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, displayName, effect, summary.Success, summary.AffectedCount, summary.Resources);
+            held.Add(new AiChatToolCompleted(
+                request.ConversationId, sibling.AnthropicToolUseId, sibling.ToolName, displayName, effect, summary.Success, summary.AffectedCount, summary.Resources));
         }
 
-        var sequenceNumber = await conversations.GetNextSequenceNumberAsync(request.ConversationId, cancellationToken);
+        var sequenceNumber = await conversations.GetNextSequenceNumberAsync(request.ConversationId, CancellationToken.None);
         conversations.AddMessage(ConversationMessageFactory.CreateToolResultMessage(request.ConversationId, sequenceNumber, summaries));
-        await unitOfWork.SaveChangesAsync(cancellationToken);
+        await unitOfWork.SaveChangesAsync(CancellationToken.None);
+        return held;
     }
 }

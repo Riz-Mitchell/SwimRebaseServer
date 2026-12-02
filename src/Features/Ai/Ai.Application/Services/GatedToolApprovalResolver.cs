@@ -36,6 +36,53 @@ public sealed class GatedToolApprovalResolver(
         }, resolution, cancellationToken);
 
     /// <summary>
+    /// Settles requests the user left waiting by sending a new message instead: approvals are denied with <paramref name="reason"/>, and
+    /// questions are recorded as unanswered. Each assistant turn they belong to is closed (approved siblings still run), but the model is
+    /// not resumed - the new message does that. Tells the app each request is settled, so it can clear the cards.
+    /// </summary>
+    public async IAsyncEnumerable<AiChatEvent> DeclineAsync(
+        Guid userId, IReadOnlyList<ToolExecutionRequest> waiting, string reason, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        foreach (var turn in waiting.GroupBy(r => r.AssistantMessageId))
+        {
+            var requests = turn.ToList();
+            void Decline(ToolExecutionRequest r)
+            {
+                if (toolRegistry.Find(r.ToolName)?.Interaction == ToolInteractionKind.Question)
+                {
+                    r.Status = ToolExecutionStatus.Approved;
+                    r.ResultJson = UnansweredResult;
+                }
+                else
+                {
+                    r.Status = ToolExecutionStatus.Denied;
+                    r.DenialReason = reason;
+                }
+
+                r.ResolvedAt = DateTimeOffset.UtcNow;
+            }
+
+            // The others are tracked, so the closer saves them in the same transaction as the one it settles.
+            foreach (var other in requests.Skip(1))
+            {
+                Decline(other);
+            }
+
+            await foreach (var chatEvent in closer.ResolveAsync(userId, requests[0], Decline, new ToolApprovalResolution(), cancellationToken))
+            {
+                yield return chatEvent;
+            }
+
+            foreach (var request in requests)
+            {
+                yield return new AiChatPermissionResolved(request.ConversationId, request.Id, Approved: false);
+            }
+        }
+    }
+
+    public const string UnansweredResult = "The user did not answer and sent a new message instead.";
+
+    /// <summary>
     /// Records the user's answer(s) to a question tool. The request is marked <see cref="ToolExecutionStatus.Approved"/> (there is no
     /// approve/deny axis for a question) with the tool's formatted answer stashed in <see cref="ToolExecutionRequest.ResultJson"/>.
     /// </summary>

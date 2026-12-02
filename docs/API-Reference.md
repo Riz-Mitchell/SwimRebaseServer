@@ -52,12 +52,30 @@ With `"autoSave": true`, some timed swim writes run **without** a `permission_re
 
 A call that fails does not count towards a limit, and a call that cannot change anything (unreadable input) fails straight away without a card. `find_timed_swims` only reads, so it never asks. Every other tool, including `save_session`, asks as before.
 
-An auto-saved call streams `tool_started` and `tool_completed` **together, after it has finished and its result is stored**, so a dropped connection cannot leave it half recorded. `tool_completed` with `success: true` and its `resources` is the confirmation that something changed.
+Like every tool call, an auto-saved one streams `tool_started` before it runs and `tool_completed` only after its result is stored (see [Stop and interrupt](#stop-and-interrupt)). `tool_completed` with `success: true` and its `resources` is the confirmation that something changed.
 
 ### Resent messages
 Give each new message its own `clientMessageId` (a GUID) and reuse it only when sending that same message again, for example after a lost connection. If the server already has it, nothing is run and the stream is a single `duplicate_message` event with the `conversationId` - including for a chat's first message, so no second chat is started. A duplicate does **not** mean the reply succeeded: read the conversation's messages and `/tool-requests/pending` to see what happened. If nothing happened and you want to try again, send it with a new id.
 
-If a reply was cut off between a tool call and its result, a later message first records that call as interrupted (it may or may not have taken effect) so the chat can continue. For the first 30 seconds the message is refused with an `error` event instead, in case the reply is still running.
+If a reply was cut off between a tool call and its result (the server crashed), the next message first records that call as interrupted (it may or may not have taken effect) so the chat can continue.
+
+### Stop and interrupt
+One reply runs at a time in a chat, across every server instance.
+
+- **A new message interrupts.** Sending while a reply is still streaming stops that reply, then sends the new message. There is no need to call `/stop` first. The interrupted stream ends with a `stopped` event. If the old reply has not stopped within 15 seconds, the new message gets an `error` event ("The last reply is still finishing - try again in a moment.") and nothing is sent.
+- **A new message settles what was waiting.** Any approval card still waiting is declined (the model is told "The user sent a new message instead of answering."), and any question still waiting is recorded as unanswered. The stream starts with a `permission_resolved` (`approved: false`) for each, so the app can clear those cards. The model does not reply to the old turn; it answers the new message. Calls in that turn that were already approved still run. A **sub-agent waiting on the user** (for example the swim-board questions) still blocks the message with an `error` event: answer it or `/cancel` it.
+- **Stop.** `POST /api/ai/conversations/{conversationId}/stop` (below) stops the running reply without sending anything.
+- **What a stop keeps.** Text the AI had already written is kept as an `Assistant` message with `stopped: true` (unfinished tool calls are dropped). Tools that had started finish, and their results are saved, before the reply ends; the model is not called again. If the AI had just asked for tools when the stop arrived, they don't run, and the history records them as not run.
+- **Closing the stream counts as a stop.** The same rules apply, but no `stopped` event is sent because no one is listening.
+- **Deciding a request while a reply runs** (`/resolve`, `/answer`, `/cancel`) is refused with an `error` event ("A reply is still running in this chat - wait for it to finish, or stop it."). It does not interrupt.
+- **Tool events are safe to trust.** `tool_started` is sent before a tool runs. `tool_completed`, and any `permission_required` or `question_asked`, is sent only once the result or request is stored. If the connection drops in between, the result is still saved.
+
+### `POST /api/ai/conversations/{conversationId}/stop`
+Stops the reply running in the chat (from any device). A sub-agent's `conversationId` stops the chat it belongs to.
+
+**Path params:** `conversationId` (guid)
+
+**Response:** `202 Accepted` if a reply was running (its stream ends with `stopped`, usually within a second or two), `204 No Content` if nothing was running, or `404` if the conversation doesn't exist (or belongs to someone else).
 
 ### Image uploads
 
@@ -114,7 +132,7 @@ Approve or deny a gated tool call (a write/destructive action the AI wants to pe
 ```
 `denialReason` is optional, used only when `approve` is `false`.
 
-**Response:** `text/event-stream` (SSE).
+**Response:** `text/event-stream` (SSE). An `error` event if a reply is still running in the chat - see [Stop and interrupt](#stop-and-interrupt).
 
 ---
 
@@ -171,7 +189,7 @@ Renames a conversation.
 ---
 
 ### `POST /api/ai/conversations/{conversationId}/archive`
-Archives a conversation and its entire sub-agent tree (recursively, however deep), and auto-denies any tool request still awaiting approval anywhere in that tree (with `denialReason: "Conversation archived"`), so nothing is left silently blocked. Archived conversations are excluded from `GET /api/ai/conversations` by default, and can no longer be sent new messages (`POST .../messages` returns an `error` event) - existing history is still readable.
+Archives a conversation and its entire sub-agent tree (recursively, however deep), stops any reply running in it, and auto-denies any tool request still awaiting approval anywhere in that tree (with `denialReason: "Conversation archived"`), so nothing is left silently blocked. Archived conversations are excluded from `GET /api/ai/conversations` by default, and can no longer be sent new messages (`POST .../messages` returns an `error` event) - existing history is still readable.
 
 **Path params:** `conversationId` (guid)
 
@@ -199,13 +217,15 @@ Keyset-paginated message history for a conversation, newest-first. `before` (opt
   "items": [
     { "id": "guid", "sequenceNumber": 12, "role": "User|Assistant|Tool", "content": "string",
       "images": [{ "imageId": "guid", "contentType": "image/jpeg", "url": "string" }],
-      "createdAt": "datetime" }
+      "stopped": false, "createdAt": "datetime" }
   ],
   "hasMore": true,
   "nextBefore": 8
 }
 ```
 `nextBefore` is `null` when `hasMore` is `false`.
+
+`stopped` is `true` for an `Assistant` message whose reply was stopped part-way; `content` is the text written before the stop. Show it with a "stopped" marker.
 
 `images` lists the images attached to that message (empty when there are none). `url` is a presigned download URL generated fresh on every request, valid for 15 minutes - render it directly, and refetch the history if it has expired. `imageId` is `null` only for images attached before ids were stored on messages.
 
@@ -257,7 +277,7 @@ Some tool calls hand the conversation to a specialist that talks to the user dir
 1. The main assistant's turn ends with `sub_agent_started` (`toolUseId` is the tool call to nest the following events under; `toolExecutionRequestId` is what `/cancel` takes; `childConversationId` is the specialist's conversation).
 2. The specialist reads the board and asks **every** question about the swimmer's path at once, as one `questions_asked` event (its `conversationId` is `childConversationId`). Answer with `POST .../tool-requests/{toolExecutionRequestId}/answer` and `{ "answers": [...] }` - one entry per question in the event, in order, and an empty string `""` for a question that is hidden. Questions can be conditional: a question with `showIf: { questionId, option }` is shown only when the earlier question `questionId` was answered with `option` (compared case-insensitively; a fork's answer that matches no option shows none of its branches). A question hidden because its fork was answered otherwise - or because the fork it depends on is itself hidden - is left out and answered with `""`. `kind: "Field"` questions are asked by the app rather than the AI: `fieldType: "date"` (send `yyyy-MM-dd`; default to today) and `fieldType: "course"` (one of the `options`: `scy`, `scm`, `lcm`). Every other answer is either the option's number (`"2"`) or free text.
 3. The answer's response stream runs the conversion: `sub_agent_completed`, then (when a valid date and course were answered) a `text_delta` and a `permission_required` for `save_session` whose `preview` is the drafted session (numbered sets and computed totals) and whose `inputJson` is `{ draftId, performedOn, course, title }` already filled in (`title` is the name the converter gave the workout, or `null`), then `completed`. No model turn happens between the answers and that card. If the date or course was missing or invalid the main assistant replies instead (a summary of the draft) and asks for what is missing.
-4. While the conversion runs, the main chat is blocked: sending a message returns an `error` event. To abandon it, `POST .../tool-requests/{toolExecutionRequestId}/cancel` with the id from `sub_agent_started` (or the `InProgress` entry of `/pending` after reconnecting). The `save_session` card also blocks the chat until it is resolved.
+4. While the questions wait, the main chat is blocked: sending a message returns an `error` event. To abandon it, `POST .../tool-requests/{toolExecutionRequestId}/cancel` with the id from `sub_agent_started` (or the `InProgress` entry of `/pending` after reconnecting). A sub-agent that is waiting on nothing (it was stopped as it started) is cancelled automatically by the next message. The `save_session` card does not block: a new message declines it, like any other card.
 5. The result is a **draft**: it is not in the user's log yet. Approve the card with `.../resolve` to save it - the result carries the new `sessionId`, the saved session is then available under `/api/sessions`, and the response stream continues with the main assistant's confirmation. Declining (send a `denialReason` such as "the last set was kicks") makes the assistant ask what to change and edit the draft with its `edit_draft` tool; it then saves with `save_session` again. Saving the same draft twice returns the same session.
 
 Sub-agent conversations are an implementation detail: they never appear in `GET /api/ai/conversations`, and cannot be messaged directly.
@@ -272,10 +292,10 @@ The two message-sending endpoints and the tool-resolve/answer endpoints all stre
 |---|---|---|
 | `text_delta` | `text` | A chunk of the assistant's reply text |
 | `turn_started` | `conversationId` | A new model call just started — show a "thinking" indicator until text or a tool event arrives |
-| `tool_started` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect` | A tool is about to run (auto-executed read tool, or a freshly-approved gated one) — `displayName` is the UI-friendly label, e.g. "Fetching your session"; `effect` is `Neutral`/`Creative`/`Destructive` |
-| `tool_completed` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect`, `success`, `affectedCount`, `resources` | The tool finished — `affectedCount` is tool-defined (e.g. sessions fetched, rows created/deleted). `resources` (nullable) lists what it created, changed or removed — see [Tool resources](#tool-resources) |
+| `tool_started` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect` | A tool is about to run (auto-executed read tool, an auto-saved write, or a freshly-approved gated one) — `displayName` is the UI-friendly label, e.g. "Fetching your session"; `effect` is `Neutral`/`Creative`/`Destructive` |
+| `tool_completed` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect`, `success`, `affectedCount`, `resources` | The tool finished and its result is stored — `affectedCount` is tool-defined (e.g. sessions fetched, rows created/deleted). `resources` (nullable) lists what it created, changed or removed — see [Tool resources](#tool-resources) |
 | `permission_required` | `conversationId`, `toolExecutionRequestId`, `toolName`, `displayName`, `effect`, `inputJson`, `preview` | The AI wants to run a gated tool — needs a `resolve` call. `preview` (nullable) is a readable rendering of what approving would do, e.g. the drafted session for `save_session` |
-| `permission_resolved` | `conversationId`, `toolExecutionRequestId`, `approved` | Confirms a resolve was recorded (sibling gated calls from the same turn still pending) |
+| `permission_resolved` | `conversationId`, `toolExecutionRequestId`, `approved` | Confirms a resolve was recorded (sibling gated calls from the same turn still pending), or, at the start of a new message's stream, that a waiting card or question was declined because the user moved on - clear it |
 | `question_asked` | `conversationId`, `toolExecutionRequestId`, `question`, `options` | The AI is asking a clarifying question — needs an `answer` call. `options` are advisory quick-reply suggestions only; always also offer free-text entry |
 | `questions_asked` | `conversationId`, `toolExecutionRequestId`, `questions` | A sub-agent is asking several questions at once - needs an `answer` call with one entry in `answers` per question, in order (`""` for a hidden one). Each question is `{ text, kind, options, id, showIf, fieldType }`; `kind` is `Detail`, `Fork` or `Field`. `showIf` (`{ questionId, option }`, nullable) hides the question unless that earlier question was answered with that option; `fieldType` (`date`, `course` or `effortMap`) says which input a `Field` question needs. `options` are quick-reply suggestions only (a number or typed text both work); always offer free-text entry |
 | `sub_agent_started` | `parentConversationId`, `toolExecutionRequestId`, `toolUseId`, `childConversationId`, `displayName` | A tool call started a sub-agent in its own conversation. Render everything until the matching `sub_agent_completed` as nested under that tool call (`toolUseId`) in the same chat. Its events carry `childConversationId` as their `conversationId` |
@@ -286,6 +306,7 @@ The two message-sending endpoints and the tool-resolve/answer endpoints all stre
 | `completed` | `conversationId`, `assistantMessageId` | The turn finished normally |
 | `error` | `message` | Something went wrong mid-turn |
 | `duplicate_message` | `conversationId` | A message with this `clientMessageId` was already received, so nothing was run - see [Resent messages](#resent-messages) |
+| `stopped` | `conversationId` | The reply was stopped (the stop endpoint, or a newer message). Always the last event. Any text already written is kept as a message with `stopped: true` - see [Stop and interrupt](#stop-and-interrupt) |
 
 Consume with `curl -N` (disables buffering) or an `EventSource`/SSE client.
 
