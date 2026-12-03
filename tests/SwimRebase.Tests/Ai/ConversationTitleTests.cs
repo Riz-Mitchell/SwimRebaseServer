@@ -65,6 +65,34 @@ public class ConversationTitleTests
     }
 
     [Fact]
+    public async Task By_default_the_title_runs_on_haiku_5_5_at_low_effort_with_room_to_think()
+    {
+        var client = StubChatClient.Replying("Taper plan");
+
+        await Titler(client).GenerateAsync("How do I taper?", hasImages: false, CancellationToken.None);
+
+        var request = Assert.Single(client.Requests);
+        Assert.Equal("claude-haiku-5-5", request.Model);
+        Assert.Equal("low", request.Effort);
+        Assert.Equal(1024, request.MaxTokens);
+    }
+
+    [Theory]
+    [InlineData("max_tokens")]
+    [InlineData(TurnCompletedEvent.RefusalStopReason)]
+    public async Task A_cut_off_or_declined_reply_leaves_no_title_but_keeps_the_billed_usage(string stopReason)
+    {
+        var client = new StubChatClient(_ => StubChatClient.Events(
+            new TextDeltaEvent("Taper pl"),
+            new TurnCompletedEvent(stopReason, [], "Taper pl", "[]", new ChatTokenUsage("claude-haiku-5-5", 40, 1024, 0, 0))));
+
+        var result = await Titler(client).GenerateAsync("How do I taper?", hasImages: false, CancellationToken.None);
+
+        Assert.Null(result.Title);
+        Assert.Equal(1024, result.Usage?.OutputTokens);
+    }
+
+    [Fact]
     public async Task A_photo_with_no_words_is_still_titled_and_the_model_is_told_about_the_image()
     {
         var client = StubChatClient.Replying("Workout board");

@@ -19,6 +19,8 @@ public sealed partial class AiConversationTitler(
 
     private const int MaxMessageLength = 1000;
 
+    private const string MaxTokensStopReason = "max_tokens";
+
     private const string SystemPrompt =
         "You name chats in a swimming coaching app. You get the first message of a chat. Reply with a title of 2 to 6 words that says what the " +
         "chat is about, in the same language as the message. Reply with the title only: no quotes, no trailing punctuation, no preamble.";
@@ -43,7 +45,8 @@ public sealed partial class AiConversationTitler(
                 SystemPrompt,
                 Tools: [],
                 Model: settings.Model,
-                MaxTokens: settings.MaxTokens);
+                MaxTokens: settings.MaxTokens,
+                Effort: settings.Effort);
 
             var reply = new StringBuilder();
             ChatTokenUsage? usage = null;
@@ -56,6 +59,14 @@ public sealed partial class AiConversationTitler(
                         break;
                     case TurnCompletedEvent completed:
                         usage = completed.Usage;
+                        // A declined or cut-off reply is no title (a cut-off one would be half a title), but the call was billed, so its usage is kept.
+                        if (completed.Refused || completed.StopReason == MaxTokensStopReason)
+                        {
+                            _logger.LogWarning("[{ClassName}] Title call on {Model} gave no usable title (stop reason {StopReason}, refusal category={Category}, {OutputTokens} output tokens)",
+                                nameof(AiConversationTitler), settings.Model, completed.StopReason, completed.RefusalCategory ?? "none", completed.Usage.OutputTokens);
+                            return new TitleResult(null, usage);
+                        }
+
                         break;
                     case ErrorEvent error:
                         _logger.LogWarning("[{ClassName}] Title call failed: {Message}", nameof(AiConversationTitler), error.Message);
