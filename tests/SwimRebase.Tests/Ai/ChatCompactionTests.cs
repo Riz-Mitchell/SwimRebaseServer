@@ -1,3 +1,4 @@
+using Ai.Application.Interfaces;
 using Ai.Application.Models;
 using Ai.Application.Options;
 using Ai.Application.Services;
@@ -22,16 +23,105 @@ public class ChatCompactionTests
     };
 
     private static (ChatCompactionService Service, InMemoryConversationRepository Conversations, ScriptedChatClient Client, Guid ChatId) Rig(
-        int maxLive, int retain)
+        int maxLive, int retain, ScriptedReply? reply = null)
+    {
+        var client = new ScriptedChatClient(reply ?? ScriptedReply.Say("summary"));
+        var (service, conversations, chatId, _) = RigWith(client, maxLive, retain);
+        return (service, conversations, client, chatId);
+    }
+
+    private static (ChatCompactionService Service, InMemoryConversationRepository Conversations, Guid ChatId, InMemoryTokenUsageRepository Usage) RigWith(
+        IAiChatClient client, int maxLive, int retain)
     {
         var conversations = new InMemoryConversationRepository();
-        var client = new ScriptedChatClient(ScriptedReply.Say("summary"));
+        var usage = new InMemoryTokenUsageRepository();
         var service = new ChatCompactionService(
-            conversations, new InMemoryTokenUsageRepository(), new NoOpUnitOfWork(), client, new AgentProfileProvider([]),
+            conversations, usage, new NoOpUnitOfWork(), client, new AgentProfileProvider([]),
             Options.Create(new ChatCompactionOptions { MaxLiveMessagesBeforeCompaction = maxLive, MessagesToRetainAfterCompaction = retain }));
         var chatId = Guid.NewGuid();
         conversations.Add(new Conversation { Id = chatId, UserId = UserId, CreatedAt = DateTimeOffset.UtcNow, LastMessageAt = DateTimeOffset.UtcNow });
-        return (service, conversations, client, chatId);
+        return (service, conversations, chatId, usage);
+    }
+
+    /// <summary>Six live messages whose first four can be compacted with a limit of 3 live and 2 retained.</summary>
+    private static void AddCompactableChat(InMemoryConversationRepository conversations, Guid chatId)
+    {
+        conversations.AddMessage(Message(chatId, 1, MessageRole.User, "my 100 free pb is 58.2"));
+        conversations.AddMessage(Message(chatId, 2, MessageRole.Assistant, "noted"));
+        conversations.AddMessage(Message(chatId, 3, MessageRole.User, "goal is sub 57"));
+        conversations.AddMessage(Message(chatId, 4, MessageRole.Assistant, "got it"));
+        conversations.AddMessage(Message(chatId, 5, MessageRole.User, "thanks"));
+        conversations.AddMessage(Message(chatId, 6, MessageRole.Assistant, "welcome"));
+    }
+
+    private static async Task AssertNothingCompacted(InMemoryConversationRepository conversations, Guid chatId)
+    {
+        Assert.Empty(conversations.Summaries);
+        Assert.Equal(6, (await conversations.GetLiveContextMessagesAsync(chatId, CancellationToken.None)).Count);
+    }
+
+    [Fact]
+    public async Task The_summary_call_runs_on_haiku_5_5_at_low_effort_with_room_to_think()
+    {
+        var (service, conversations, client, chatId) = Rig(maxLive: 3, retain: 2);
+        AddCompactableChat(conversations, chatId);
+
+        await service.CompactIfNeededAsync(chatId, UserId, CancellationToken.None);
+
+        var request = Assert.Single(client.Requests);
+        Assert.Equal("claude-haiku-5-5", request.Model);
+        Assert.Equal("low", request.Effort);
+        Assert.Equal(4096, request.MaxTokens);
+        Assert.Equal("summary", Assert.Single(conversations.Summaries).Content);
+    }
+
+    [Fact]
+    public async Task A_declined_summary_compacts_nothing()
+    {
+        var (service, conversations, _, chatId) = Rig(maxLive: 3, retain: 2, ScriptedReply.Refuse("partial"));
+        AddCompactableChat(conversations, chatId);
+
+        await service.CompactIfNeededAsync(chatId, UserId, CancellationToken.None);
+
+        await AssertNothingCompacted(conversations, chatId);
+    }
+
+    [Fact]
+    public async Task A_summary_cut_off_at_the_output_cap_compacts_nothing_but_its_usage_is_still_recorded()
+    {
+        var client = new StubChatClient(_ => StubChatClient.Events(
+            new TextDeltaEvent("half a summ"),
+            new TurnCompletedEvent("max_tokens", [], "half a summ", "[]", new ChatTokenUsage("claude-haiku-5-5", 300, 4096, 0, 0))));
+        var (service, conversations, chatId, usage) = RigWith(client, maxLive: 3, retain: 2);
+        AddCompactableChat(conversations, chatId);
+
+        await service.CompactIfNeededAsync(chatId, UserId, CancellationToken.None);
+
+        await AssertNothingCompacted(conversations, chatId);
+        Assert.True(Assert.Single(usage.Records).WasCompactionCall);
+    }
+
+    [Fact]
+    public async Task A_failed_summary_stream_compacts_nothing()
+    {
+        var client = new StubChatClient(_ => StubChatClient.Events(new TextDeltaEvent("some"), new ErrorEvent("overloaded")));
+        var (service, conversations, chatId, _) = RigWith(client, maxLive: 3, retain: 2);
+        AddCompactableChat(conversations, chatId);
+
+        await service.CompactIfNeededAsync(chatId, UserId, CancellationToken.None);
+
+        await AssertNothingCompacted(conversations, chatId);
+    }
+
+    [Fact]
+    public async Task An_empty_summary_compacts_nothing()
+    {
+        var (service, conversations, _, chatId) = Rig(maxLive: 3, retain: 2, ScriptedReply.Say(""));
+        AddCompactableChat(conversations, chatId);
+
+        await service.CompactIfNeededAsync(chatId, UserId, CancellationToken.None);
+
+        await AssertNothingCompacted(conversations, chatId);
     }
 
     [Fact]
