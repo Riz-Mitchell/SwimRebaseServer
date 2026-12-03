@@ -290,7 +290,7 @@ The two message-sending endpoints and the tool-resolve/answer endpoints all stre
 
 | `type` | Fields | Meaning |
 |---|---|---|
-| `text_delta` | `text` | A chunk of the assistant's reply text |
+| `text_delta` | `text` | A chunk of the assistant's reply text. When the AI declines a request, the reply is a short fixed message ("Sorry, I can't help with that request.") sent as an ordinary `text_delta`, followed by `completed` |
 | `turn_started` | `conversationId` | A new model call just started — show a "thinking" indicator until text or a tool event arrives |
 | `tool_started` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect` | A tool is about to run (auto-executed read tool, an auto-saved write, or a freshly-approved gated one) — `displayName` is the UI-friendly label, e.g. "Fetching your session"; `effect` is `Neutral`/`Creative`/`Destructive` |
 | `tool_completed` | `conversationId`, `toolUseId`, `toolName`, `displayName`, `effect`, `success`, `affectedCount`, `resources` | The tool finished and its result is stored — `affectedCount` is tool-defined (e.g. sessions fetched, rows created/deleted). `resources` (nullable) lists what it created, changed or removed — see [Tool resources](#tool-resources) |

@@ -15,6 +15,12 @@ public sealed record TurnCompletedEvent(
     IReadOnlyList<ToolCallRequestedEvent> ToolCalls,
     string FullText,
     string AssistantRawContentJson,
-    ChatTokenUsage Usage) : ChatStreamEvent;
+    ChatTokenUsage Usage,
+    string? RefusalCategory = null) : ChatStreamEvent
+{
+    public const string RefusalStopReason = "refusal";
+
+    public bool Refused => StopReason == RefusalStopReason;
+}
 
 public sealed record ErrorEvent(string Message) : ChatStreamEvent;

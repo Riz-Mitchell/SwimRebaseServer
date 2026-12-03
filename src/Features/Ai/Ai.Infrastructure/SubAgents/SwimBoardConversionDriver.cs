@@ -287,8 +287,8 @@ public sealed class SwimBoardConversionDriver(
         if (completed.StopReason != "end_turn")
         {
             logger.LogWarning(
-                "[{ClassName}] Swim board conversation {ConversationId} {Step} ended with stop reason {StopReason} ({OutputTokens} output tokens)",
-                nameof(SwimBoardConversionDriver), conversationId, step, completed.StopReason, usage.OutputTokens);
+                "[{ClassName}] Swim board conversation {ConversationId} {Step} ended with stop reason {StopReason} (refusal category={Category}, {OutputTokens} output tokens)",
+                nameof(SwimBoardConversionDriver), conversationId, step, completed.StopReason, completed.RefusalCategory ?? "none", usage.OutputTokens);
         }
 
         var chatUsage = new AiChatUsage(

@@ -42,7 +42,7 @@ public class StopAndInterruptTests
         }
     }
 
-    private sealed class Rig
+    internal sealed class Rig
     {
         public readonly InMemoryConversationRepository Conversations = new();
         public readonly InMemoryToolExecutionRepository ToolExecutions;

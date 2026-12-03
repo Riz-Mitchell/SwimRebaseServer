@@ -265,6 +265,11 @@ internal sealed record ScriptedReply(string Text, params (string Name, string In
     /// <summary>Streams the text, then hangs until the request is cancelled - a reply still being written when it is stopped.</summary>
     public bool Hang { get; init; }
 
+    /// <summary>Ends the turn as declined by the model (<c>stop_reason: "refusal"</c>) in this category.</summary>
+    public string? RefusalCategory { get; init; }
+
+    public static ScriptedReply Refuse(string text = "", string category = "general_harms") => new(text) { RefusalCategory = category };
+
     public static ScriptedReply Say(string text) => new(text);
 
     public static ScriptedReply HangAfter(string text) => new(text) { Hang = true };
@@ -315,9 +320,11 @@ internal sealed class ScriptedChatClient(params ScriptedReply[] replies) : IAiCh
             await Task.Delay(Timeout.Infinite, cancellationToken);
         }
 
+        var stopReason = reply.RefusalCategory is not null ? TurnCompletedEvent.RefusalStopReason : calls.Count > 0 ? "tool_use" : "end_turn";
         yield return new TurnCompletedEvent(
-            calls.Count > 0 ? "tool_use" : "end_turn", calls, reply.Text, ChatContentJson.Serialize(blocks),
-            new ChatTokenUsage("scripted", InputTokens: 10, OutputTokens: 5, CacheCreationInputTokens: 0, CacheReadInputTokens: 0));
+            stopReason, calls, reply.Text, ChatContentJson.Serialize(blocks),
+            new ChatTokenUsage("scripted", InputTokens: 10, OutputTokens: 5, CacheCreationInputTokens: 0, CacheReadInputTokens: 0),
+            reply.RefusalCategory);
 
         await Task.CompletedTask;
     }
