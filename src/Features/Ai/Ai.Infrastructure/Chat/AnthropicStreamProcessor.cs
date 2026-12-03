@@ -21,6 +21,7 @@ internal sealed class AnthropicStreamProcessor(string modelName, IReadOnlyList<A
     private readonly Dictionary<long, StringBuilder> _pendingToolInputs = [];
     private readonly Dictionary<long, (string Id, string Name)> _pendingToolMeta = [];
     private string _stopReason = "end_turn";
+    private string? _refusalCategory;
     private long _inputTokens;
     private long _outputTokens;
     private long _cacheCreationInputTokens;
@@ -134,6 +135,11 @@ internal sealed class AnthropicStreamProcessor(string modelName, IReadOnlyList<A
                 _stopReason = sr.Raw();
             }
 
+            if (messageDelta.Delta.StopDetails?.Category is { } category)
+            {
+                _refusalCategory = category.Raw();
+            }
+
             _outputTokens = messageDelta.Usage.OutputTokens;
         }
     }
@@ -157,6 +163,7 @@ internal sealed class AnthropicStreamProcessor(string modelName, IReadOnlyList<A
             toolCalls,
             _textBuffer.ToString(),
             ChatContentJson.Serialize(_assistantBlocks),
-            new ChatTokenUsage(modelName, _inputTokens, _outputTokens, _cacheCreationInputTokens, _cacheReadInputTokens));
+            new ChatTokenUsage(modelName, _inputTokens, _outputTokens, _cacheCreationInputTokens, _cacheReadInputTokens),
+            _refusalCategory);
     }
 }

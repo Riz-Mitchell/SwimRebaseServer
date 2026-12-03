@@ -146,6 +146,26 @@ public sealed class ChatTurnLoop(
 
             LogTurn(profile, conversationId, iteration, chatMessages, tools, completed, Stopwatch.GetElapsedTime(turnStartedAt));
 
+            if (completed.Refused)
+            {
+                // A declined turn can arrive with no content, or cut off mid tool call. It is kept as plain text, so the history stays
+                // valid to replay (an empty assistant message, or a tool call with no result, is rejected on every later turn).
+                logger.LogWarning("[{ClassName}] {Kind} conversation {ConversationId} turn was declined by the model (category={Category}, {Chars} chars written)",
+                    nameof(ChatTurnLoop), profile.Kind, conversationId, completed.RefusalCategory ?? "none", textBuffer.Length);
+                if (textBuffer.Length == 0)
+                {
+                    textBuffer.Append(RefusalReply);
+                    yield return new AiChatTextDelta(RefusalReply);
+                }
+
+                completed = completed with
+                {
+                    ToolCalls = [],
+                    FullText = textBuffer.ToString(),
+                    AssistantRawContentJson = ChatContentJson.Serialize([new TextContentBlock(textBuffer.ToString())]),
+                };
+            }
+
             // The reply is complete and paid for: it is kept whatever happens to the client from here.
             tokenUsage.Add(ConversationMessageFactory.CreateUsageRecord(userId, conversationId, completed.Usage));
             var assistantSequence = await conversations.GetNextSequenceNumberAsync(conversationId, CancellationToken.None);
@@ -318,7 +338,10 @@ public sealed class ChatTurnLoop(
         yield return new AiChatError("Stopped after too many tool-use iterations.");
     }
 
-    public const string NotRunToolResult = "Not run: the user stopped the reply before this ran.";
+    /// <summary>Shown and kept in place of a reply the model declined to write.</summary>
+    public const string RefusalReply = "Sorry, I can't help with that request.";
+
+    public const string NotRunToolResult ="Not run: the user stopped the reply before this ran.";
 
     /// <summary>The next stream event; a stream ended by cancellation (which can surface as an I/O error from the client) reports Stopped.</summary>
     private static async Task<(bool HasNext, bool Stopped)> NextAsync(IAsyncEnumerator<ChatStreamEvent> stream, CancellationToken cancellationToken)

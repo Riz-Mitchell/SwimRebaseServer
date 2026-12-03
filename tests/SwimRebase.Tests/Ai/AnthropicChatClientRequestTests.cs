@@ -38,6 +38,16 @@ public class AnthropicChatClientRequestTests
     }
 
     [Fact]
+    public void The_chat_runs_on_claude_sonnet_5_5_at_medium_effort_by_default()
+    {
+        var parameters = AnthropicChatClient.BuildParameters(
+            new ChatTurnRequest(Messages, "system", [Tool], Effort: AgentProfile.Chat().Effort), new AiModelOptions(), null!);
+
+        Assert.Equal("claude-sonnet-5-5", parameters.Model.Raw());
+        Assert.Equal(Effort.Medium, parameters.OutputConfig!.Effort!.Value());
+    }
+
+    [Fact]
     public void Effort_is_sent_when_the_request_sets_it_and_omitted_otherwise()
     {
         var withEffort = AnthropicChatClient.BuildParameters(

@@ -36,7 +36,13 @@ public sealed record AgentProfile(
         "required detail is missing. Never claim an action succeeded until the tool result confirms it.";
 
     public static AgentProfile Chat(string systemPrompt = ChatSystemPrompt) =>
-        new(ConversationKinds.Chat, systemPrompt, IncludesSharedTools: true, PromptCaching: true);
+        new(ConversationKinds.Chat, systemPrompt, IncludesSharedTools: true, PromptCaching: true, Effort: ChatEffort);
+
+    /// <summary>
+    /// The main chat's effort. Set explicitly because levels are model-specific (Claude Sonnet 5.5 recalibrated them): <c>medium</c> is the
+    /// recommended start for multistep tool use. Re-measure before changing the model.
+    /// </summary>
+    public const string ChatEffort = "medium";
 
     public bool Includes(IAiToolDefinition tool) =>
         tool.ScopedToAgent is null ? IncludesSharedTools : tool.ScopedToAgent == Kind;

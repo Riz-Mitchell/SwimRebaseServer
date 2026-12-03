@@ -15,6 +15,12 @@ public static class ChatContextMapper
         foreach (var message in messages.OrderBy(m => m.SequenceNumber))
         {
             var blocks = ChatContentJson.Deserialize(message.RawContentJson);
+            if (blocks.Count == 0)
+            {
+                // The model API rejects a message with no content, so one saved empty (an older declined reply) would break every later
+                // turn. Leaving it out is safe: consecutive messages of the same role are combined by the API.
+                continue;
+            }
 
             switch (message.Role)
             {
