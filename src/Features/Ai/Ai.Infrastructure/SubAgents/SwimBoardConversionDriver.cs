@@ -100,7 +100,7 @@ public sealed class SwimBoardConversionDriver(
 
         var request = new ChatTurnRequest(
             [opening], InterviewPrompt.Questionnaire, [],
-            MaxTokens: QuestionnaireMaxTokens, PromptCaching: true, Effort: InterviewTools.InterviewEffort, OutputSchema: ConversionSchemas.Questionnaire);
+            MaxTokens: QuestionnaireMaxTokens, PromptCaching: true, Model: InterviewTools.InterviewModel, Effort: InterviewTools.InterviewEffort, OutputSchema: ConversionSchemas.Questionnaire);
         var call = await CallModelAsync("questionnaire", userId, conversationId, request, cancellationToken);
         if (call.Usage is { } usage)
         {
@@ -183,7 +183,7 @@ public sealed class SwimBoardConversionDriver(
         {
             var request = new ChatTurnRequest(
                 messages, InterviewPrompt.Conversion, [],
-                MaxTokens: InterviewTools.ConversionMaxTokens, PromptCaching: true, Effort: InterviewTools.InterviewEffort, OutputSchema: ConversionSchemas.Session);
+                MaxTokens: InterviewTools.ConversionMaxTokens, PromptCaching: true, Model: InterviewTools.InterviewModel, Effort: InterviewTools.InterviewEffort, OutputSchema: ConversionSchemas.Session);
             var call = await CallModelAsync(attempt == 0 ? "conversion" : "conversion-repair", userId, conversationId, request, cancellationToken);
             if (call.Usage is { } usage)
             {

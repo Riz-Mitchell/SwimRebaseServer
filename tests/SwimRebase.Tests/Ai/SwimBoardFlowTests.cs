@@ -197,11 +197,13 @@ public class SwimBoardFlowTests
         Assert.DoesNotContain(outer.Tools, t => t.Name == InterviewTools.Ask);
         Assert.Contains(InterviewTools.ReadSwimBoard, outer.SystemPrompt);
         Assert.Null(outer.OutputSchema);
+        Assert.Null(outer.Model);
 
         var questionnaire = h.Client.Requests[1];
         Assert.Empty(questionnaire.Tools);
         Assert.Equal(InterviewPrompt.Questionnaire, questionnaire.SystemPrompt);
         Assert.Equal(ConversionSchemas.Questionnaire, questionnaire.OutputSchema);
+        Assert.Equal("claude-sonnet-5-5", questionnaire.Model);
         var opening = Assert.Single(questionnaire.Messages);
         Assert.Contains(opening.Content, b => b is ImageContentBlock { ObjectKey: "boards/today.png" });
         Assert.Contains(opening.Content, b => b is TextContentBlock t && t.Text.Contains("Board attached") && t.Text.Contains("Lane 2"));
@@ -210,6 +212,7 @@ public class SwimBoardFlowTests
         Assert.Empty(conversion.Tools);
         Assert.Equal(InterviewPrompt.Conversion, conversion.SystemPrompt);
         Assert.Equal(ConversionSchemas.Session, conversion.OutputSchema);
+        Assert.Equal("claude-sonnet-5-5", conversion.Model);
         var board = Assert.Single(conversion.Messages);
         Assert.Contains(board.Content, b => b is ImageContentBlock { ObjectKey: "boards/today.png" });
         Assert.Contains(board.Content, b => b is TextContentBlock t && t.Text.Contains("Which lane? -> Lane 2") && t.Text.Contains("Kick or swim? -> Kick"));
