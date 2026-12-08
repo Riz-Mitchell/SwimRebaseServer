@@ -39,8 +39,8 @@ public sealed record AgentProfile(
         new(ConversationKinds.Chat, systemPrompt, IncludesSharedTools: true, PromptCaching: true, Effort: ChatEffort);
 
     /// <summary>
-    /// The main chat's effort. Set explicitly because levels are model-specific (Claude Sonnet 5.5 recalibrated them): <c>medium</c> is the
-    /// recommended start for multistep tool use. Re-measure before changing the model.
+    /// The main chat's effort. Set explicitly because levels are model-specific: <c>medium</c> is Claude Haiku 5.5's default and the
+    /// recommended start for multistep tool use (<c>low</c> is more likely to skip a tool call or stop early). Re-measure before changing the model.
     /// </summary>
     public const string ChatEffort = "medium";
 

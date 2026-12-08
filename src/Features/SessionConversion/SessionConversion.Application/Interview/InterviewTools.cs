@@ -27,6 +27,12 @@ public static class InterviewTools
     /// </summary>
     public const string InterviewEffort = "medium";
 
+    /// <summary>
+    /// The model for the interview's two model calls, pinned here rather than following the main chat's model: reading a photo of a
+    /// handwritten board into structured JSON stays on Claude Sonnet 5.5 while the chat runs on Claude Haiku 5.5.
+    /// </summary>
+    public const string InterviewModel = "claude-sonnet-5-5";
+
     /// <summary>Room for the whole session in one reply: a big board is a few thousand tokens of JSON.</summary>
     public const int ConversionMaxTokens = 16000;
 

@@ -27,6 +27,7 @@ public sealed class SwimBoardInterviewAgent(SessionDraftService drafts, IToolExe
         IncludesSharedTools: false,
         Compaction: false,
         PromptCaching: true,
+        Model: InterviewTools.InterviewModel,
         Effort: InterviewTools.InterviewEffort);
 
     public string ConversationTitle => "Swim board import";
